@@ -1,0 +1,63 @@
+# threatwatch configuration. Edit freely; it is re-read on every run.
+
+# Anything matching one of these marks a new item as high signal.
+thresholds:
+  cvss: 9.0          # CVSS base score (NVD / GHSA)
+  epss: 0.3          # FIRST EPSS probability (0-1)
+  max_output: 30     # max high-signal items printed per run
+  max_item_age_days: 14   # items older than this (by their own publish/added date) are stored but never flagged
+
+# News items whose title/summary contain one of these (case-insensitive;
+# "-" and " " are interchangeable) are high signal.
+keywords:
+  - zero-day
+  - 0-day
+  - actively exploited
+  - exploited in the wild
+  - RCE
+  - remote code execution
+  - supply chain
+  - ransomware
+  - wormable
+
+collectors:
+  kev:
+    url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+  nvd:
+    url: https://services.nvd.nist.gov/rest/json/cves/2.0
+    min_cvss: 9.0
+    initial_lookback_days: 3   # first run only; later runs continue from the last successful fetch
+  ghsa:
+    severities: [critical, high]
+    initial_lookback_days: 7
+  epss:
+    url: https://api.first.org/data/v1/epss
+    refresh_hours: 24
+  threatfox:
+    url: https://threatfox-api.abuse.ch/api/v1/
+    days: 1          # ABUSECH_KEY from .env; skipped quietly if missing
+  attack:
+    url: https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json
+    refresh_days: 7
+
+# RSS/Atom feeds. Content is stored as untrusted text only; links are never fetched.
+feeds:
+  - name: CISA Advisories
+    url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+  - name: BleepingComputer
+    url: https://www.bleepingcomputer.com/feed/
+  - name: The Hacker News
+    url: https://feeds.feedburner.com/TheHackersNews
+  - name: Microsoft MSRC
+    url: https://api.msrc.microsoft.com/update-guide/rss
+  - name: Google Threat Intelligence
+    url: https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/
+  - name: Unit 42
+    url: https://unit42.paloaltonetworks.com/feed/
+  - name: Cisco Talos
+    url: https://blog.talosintelligence.com/rss/
+
+# Codebases to map threats to. `tw repo add <path>` appends here.
+repos:
+  - path: ~/code/racing-line-app
+    note: Docker Compose on an OCI VM; nginx frontend on 80/443 behind Cloudflare, FastAPI backend, Postgres, f1feed recorder

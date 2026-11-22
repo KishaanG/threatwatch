@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# threatwatch entrypoint: run all collectors, scan repos, print new high-signal
+# items (with tw match results) as compact JSON, also written to data/latest.json.
+# When nothing is new the last line printed is {"wakeAgent": false}.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+cd "$ROOT" || exit 1
+mkdir -p data
+export PATH="$HOME/.local/bin:$PATH"
+
+# One run at a time.
+exec 9>"data/.run.lock"
+if ! flock -n 9; then
+  echo '{"error":"another threatwatch run is in progress"}' >&2
+  echo '{"wakeAgent":false}'
+  exit 0
+fi
+
+if [ ! -x .venv/bin/python ]; then
+  echo '{"error":"missing .venv; run: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"}' >&2
+  echo '{"wakeAgent":false}'
+  exit 1
+fi
+
+.venv/bin/python -m threatwatch.run "$@"
+rc=$?
+if [ $rc -ne 0 ]; then
+  echo "{\"error\":\"threatwatch.run exited $rc; see data/threatwatch.log\"}" >&2
+  echo '{"wakeAgent":false}'
+fi
+exit $rc
