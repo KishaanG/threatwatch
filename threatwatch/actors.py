@@ -13,32 +13,57 @@ _STOP = {"gold", "storm", "spider", "panda", "bear", "kitten", "chollima", "typh
          "agenda", "royal", "empire", "expand", "responder", "mythic", "impact", "cobalt"}
 
 
-def _group_index(conn):
-    rows = conn.execute("SELECT stix_id, attack_id, name, aliases FROM attack_groups").fetchall()
-    idx = []
-    for r in rows:
-        names = {r["name"], *loads(r["aliases"], [])}
-        names = {n for n in names if n and len(n) >= _MIN_ALIAS and n.lower() not in _STOP}
-        idx.append((r, names))
-    return idx
+def name_regex(names) -> re.Pattern | None:
+    """One compiled whole-word alternation for many names (longest first)."""
+    names = sorted({n for n in names if n}, key=len, reverse=True)
+    if not names:
+        return None
+    return re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, names)) + r")(?![\w-])")
+
+
+_INDEX: dict = {}
+
+
+def _index(conn):
+    """Compiled matchers for ATT&CK groups and software, rebuilt when the data changes."""
+    stamp = (id(conn), conn.execute("SELECT value FROM meta WHERE key='attack_refreshed'").fetchone(),
+             conn.execute("SELECT COUNT(*) FROM attack_groups").fetchone()[0])
+    if _INDEX.get("stamp") == stamp:
+        return _INDEX
+    groups, soft = {}, {}
+    for r in conn.execute("SELECT stix_id, attack_id, name, aliases FROM attack_groups"):
+        for n in {r["name"], *loads(r["aliases"], [])}:
+            if n and len(n) >= _MIN_ALIAS and n.lower() not in _STOP:
+                groups.setdefault(n, (r["stix_id"], r["name"], r["attack_id"]))
+    for r in conn.execute("SELECT stix_id, attack_id, name, aliases, type FROM attack_software"):
+        for n in {r["name"], *loads(r["aliases"], [])}:
+            if n and len(n) >= 5 and n.lower() not in _STOP:
+                soft.setdefault(n, (r["stix_id"], r["name"], r["attack_id"], r["type"]))
+    _INDEX.clear()
+    _INDEX.update(stamp=stamp, groups=groups, soft=soft, group_re=name_regex(groups), soft_re=name_regex(soft))
+    return _INDEX
 
 
 def detect(conn, text: str) -> list[dict]:
-    """ATT&CK groups named in `text` (case-sensitive whole-word alias match)."""
+    """ATT&CK groups and software named in `text` (case-sensitive whole-word alias match)."""
     if not text:
         return []
-    found = []
-    for r, names in _group_index(conn):
-        hit = sorted(n for n in names if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text))
-        if hit:
-            found.append({"name": r["name"], "attack_id": r["attack_id"], "matched": hit[0]})
-    for s in conn.execute("SELECT stix_id, attack_id, name, aliases, type FROM attack_software").fetchall():
-        names = {n for n in {s["name"], *loads(s["aliases"], [])} if len(n) >= 5 and n.lower() not in _STOP}
-        hit = sorted(n for n in names if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text))
-        if hit:
+    idx, found, seen = _index(conn), [], set()
+    if idx["group_re"]:
+        for m in idx["group_re"].finditer(text):
+            stix, name, aid = idx["groups"][m.group(1)]
+            if stix not in seen:
+                seen.add(stix)
+                found.append({"name": name, "attack_id": aid, "matched": m.group(1)})
+    if idx["soft_re"]:
+        for m in idx["soft_re"].finditer(text):
+            stix, name, aid, typ = idx["soft"][m.group(1)]
+            if stix in seen:
+                continue
+            seen.add(stix)
             users = conn.execute("SELECT g.name, g.attack_id FROM attack_uses u JOIN attack_groups g "
-                                 "ON g.stix_id=u.source_id WHERE u.target_id=? LIMIT 5", (s["stix_id"],)).fetchall()
-            found.append({"software": s["name"], "attack_id": s["attack_id"], "type": s["type"],
+                                 "ON g.stix_id=u.source_id WHERE u.target_id=? LIMIT 5", (stix,)).fetchall()
+            found.append({"software": name, "attack_id": aid, "type": typ,
                           "used_by": [f'{u["name"]} ({u["attack_id"]})' for u in users]})
     return found[:10]
 

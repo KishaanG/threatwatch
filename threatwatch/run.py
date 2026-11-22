@@ -79,7 +79,7 @@ def _guarded(conn, name, fn):
     try:
         res = fn()
         conn.commit()
-        log.info("collector %s: %s", name, res)
+        log.info("collector %s: %s", name, str(res)[:500])
         return res
     except Exception as exc:  # noqa: BLE001 - each collector fails independently
         conn.rollback()
@@ -188,13 +188,19 @@ def evaluate_vuln(conn, it: dict, th: dict) -> dict:
         "epss_percentile": round(ep["percentile"], 3) if ep and ep["percentile"] is not None else None,
         "kev": {"added": kev["date_added"], "due": kev["due_date"], "ransomware": kev["ransomware"],
                 "vendor": kev["vendor"], "product": kev["product"], "action": kev["required_action"]} if kev else None,
-        "published": (nvd["published"] if nvd else None) or (advs[0]["published"] if advs else None),
+        "published": (nvd["published"] if nvd else None) or (advs[0]["published"] if advs else None)
+                     or (kev["date_added"] if kev else None),
         "url": f"https://nvd.nist.gov/vuln/detail/{vid}" if vid.startswith("CVE-") else
                (advs[0]["url"] if advs else f"https://osv.dev/vulnerability/{vid}"),
-        "reasons": reasons, "actors": detect(conn, text), "match": m,
+        "reasons": reasons, "actors": detect(conn, text) if reasons else [], "match": m,
     }
-    out["_score"] = (100 * ("dependency-match" in reasons) + 50 * bool(kev) + 3 * (cvss or 0) + 40 * (epss_v or 0))
+    prod_hit = any(r.get("match") in DEPENDENCY_MATCHES and r.get("scope") != "dev" for r in m["results"])
+    out["_score"] = (60 * bool(kev) + 10 * bool(kev and kev["ransomware"] == "Known") + 6 * (cvss or 0) + 40 * (epss_v or 0)
+                     + (25 if prod_hit else 10 if "dependency-match" in reasons else 0))
     out["_report_keys"] = [vid, *it["findings"]]
+    # Old, moderate vulns that only surfaced because osv-scanner found them in a repo
+    # are rolled up per package (see group_dependency_items).
+    out["_dependency_only"] = reasons == ["dependency-match"] and it["sources"] <= {"osv"}
     return out
 
 
@@ -207,6 +213,8 @@ def evaluate_news(conn, r, th, keywords) -> dict:
     text = f"{r['title']} {r['summary']}"
     hits = keyword_hits(text, keywords)
     results, cves = [], loads(r["cves"], [])
+    base = {"id": f"news:{r['id']}", "kind": "news", "feed": r["feed"], "title": r["title"],
+            "published": r["published"] or r["first_seen"], "_report_keys": [f"news:{r['id']}"]}
     for cve in cves[:5]:
         for res in match_vuln(conn, cve)["results"]:
             results.append({**res, "via": cve})
@@ -219,15 +227,67 @@ def evaluate_news(conn, r, th, keywords) -> dict:
     if any(x.get("match") in DEPENDENCY_MATCHES or x.get("match") == "dependency (named in article)"
            for x in results):
         reasons.append("dependency-match")
+    if not reasons:
+        return {**base, "reasons": [], "match": {"affected": False, "results": []}, "_score": 0}
+    actors = detect(conn, text)
     return {
-        "id": f"news:{r['id']}", "kind": "news", "feed": r["feed"], "title": r["title"],
-        "summary": clean_text(r["summary"], 300), "link": r["link"], "published": r["published"] or r["first_seen"],
-        "cves": cves, "reasons": reasons, "actors": detect(conn, text), "iocs": _ioc_mentions(conn, text),
+        **base, "summary": clean_text(r["summary"], 300), "link": r["link"],
+        "cves": cves, "reasons": reasons, "actors": actors, "iocs": _ioc_mentions(conn, text),
         "match": {"affected": bool(results), "results": results,
                   "mentions": mentioned_components(conn, text)},
-        "_score": 100 * ("dependency-match" in reasons) + 10 * len(hits),
-        "_report_keys": [f"news:{r['id']}"],
+        "_score": 60 * ("dependency-match" in reasons) + 12 * len(hits) + 8 * bool(actors) + 5 * bool(cves),
     }
+
+
+def group_dependency_items(conn, items: list[dict]) -> list[dict]:
+    """Roll dependency-only vulns up into one item per (repo, package, version, lockfile)
+    with the `tw match <package>` result, so 7 undici advisories become one upgrade."""
+    keep, groups = [], {}
+    for i in items:
+        if not i.get("_dependency_only"):
+            keep.append(i)
+            continue
+        for r in i["match"]["results"]:
+            if r.get("match") not in DEPENDENCY_MATCHES:
+                continue
+            k = (r["repo"], r["ecosystem"], r["package"], r["version"], r["lockfile"])
+            g = groups.setdefault(k, {"vulns": [], "keys": set(), "scope": r.get("scope", "")})
+            g["vulns"].append({"id": i["id"], "cvss": i.get("cvss"), "title": i["title"][:120]})
+            g["keys"].update(i["_report_keys"])
+    for (repo, eco, pkg, ver, lf), g in groups.items():
+        m = match_package(conn, f"{eco}:{pkg}@{ver}")
+        m["results"] = [r for r in m["results"] if r["repo"] == repo and r["lockfile"] == lf] or m["results"]
+        top = max((v["cvss"] or 0) for v in g["vulns"])
+        g["vulns"].sort(key=lambda v: -(v["cvss"] or 0))
+        keep.append({
+            "id": f"dep:{repo}:{eco}:{pkg}@{ver}", "kind": "dependency",
+            "title": f"{pkg} {ver} in {repo} has {len(g['vulns'])} known vulnerabilit"
+                     f"{'y' if len(g['vulns']) == 1 else 'ies'} (max CVSS {top or '?'})",
+            "cvss": top or None, "scope": g["scope"] or None, "vulns": g["vulns"],
+            "reasons": ["dependency-match"], "match": m,
+            "_score": 6 * top + (15 if g["scope"] != "dev" else 0) + min(len(g["vulns"]), 5),
+            "_report_keys": sorted(g["keys"]), "published": "",
+        })
+    return keep
+
+
+def select(flagged: list[dict], limit: int) -> list[dict]:
+    """Top items by score, but each kind (vuln / dependency / news) is guaranteed a
+    share of the slots so one noisy source cannot crowd out the others."""
+    flagged = sorted(flagged, key=lambda i: (i["_score"], str(i.get("published") or "")), reverse=True)
+    kinds = sorted({i["kind"] for i in flagged})
+    quota = -(-limit // max(1, len(kinds)))
+    chosen, counts = [], {}
+    for i in flagged:
+        if len(chosen) < limit and counts.get(i["kind"], 0) < quota:
+            chosen.append(i)
+            counts[i["kind"]] = counts.get(i["kind"], 0) + 1
+    for i in flagged:
+        if len(chosen) >= limit:
+            break
+        if i not in chosen:
+            chosen.append(i)
+    return sorted(chosen, key=lambda i: (i["_score"], str(i.get("published") or "")), reverse=True)
 
 
 def high_signal(conn, cfg) -> tuple[list[dict], int]:
@@ -236,10 +296,9 @@ def high_signal(conn, cfg) -> tuple[list[dict], int]:
     reported = _reported(conn)
     items = [evaluate_vuln(conn, it, th) for it in vuln_candidates(conn, cutoff, reported).values()]
     items += [evaluate_news(conn, r, th, keywords) for r in news_candidates(conn, cutoff, reported)]
-    flagged = [i for i in items if i["reasons"]]
-    flagged.sort(key=lambda i: (i["_score"], str(i.get("published") or "")), reverse=True)
+    flagged = group_dependency_items(conn, [i for i in items if i["reasons"]])
     limit = int(th.get("max_output", 30))
-    return flagged[:limit], max(0, len(flagged) - limit)
+    return select(flagged, limit), max(0, len(flagged) - limit)
 
 
 def mark_reported(conn, items):

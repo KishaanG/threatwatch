@@ -154,6 +154,23 @@ class LineFinder:
         return first
 
 
+    def scope(self, path: str, line: int | None) -> str:
+        """'dev' for development-only dependencies, else ''."""
+        base = os.path.basename(path).lower()
+        if base == "package-lock.json" and line:
+            lines = self.lines(path)
+            indent = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+            for l in lines[line:line + 60]:
+                if l.strip().startswith("}") and len(l) - len(l.lstrip()) <= indent:
+                    break
+                if re.search(r'"dev(Optional)?"\s*:\s*true', l):
+                    return "dev"
+            return ""
+        if re.search(r"(^|[-_.])(dev|test|tests|lint|docs)([-_.]|$)", base):
+            return "dev"
+        return ""
+
+
 def parse_osv(report: dict, finder: LineFinder | None = None):
     """-> (packages, findings) from osv-scanner JSON."""
     finder = finder or LineFinder()
@@ -168,7 +185,8 @@ def parse_osv(report: dict, finder: LineFinder | None = None):
             if not version and line:
                 m = re.search(r"(==|>=|~=|<=|@|\^|~)\s*([^\s;,#]+)", finder.lines(lockfile)[line - 1])
                 version = (m.group(1) + m.group(2)).lstrip("=@") if m else ""
-            packages[(eco, name, version, lockfile)] = line
+            scope = finder.scope(lockfile, line) if lockfile else ""
+            packages[(eco, name, version, lockfile)] = (line, scope)
             vulns = {v.get("id"): v for v in p.get("vulnerabilities") or []}
             groups = p.get("groups") or [{"ids": [i], "aliases": vulns[i].get("aliases", []), "max_severity": ""}
                                          for i in vulns]
@@ -193,7 +211,7 @@ def parse_osv(report: dict, finder: LineFinder | None = None):
                     "vuln_id": primary, "aliases": aliases, "ecosystem": eco, "package": name,
                     "version": version, "fixed": pick_fixed(version, fixed_versions, eco),
                     "lockfile": lockfile, "line": line, "summary": summary[:300],
-                    "severity": str(g.get("max_severity") or ""),
+                    "severity": str(g.get("max_severity") or ""), "scope": scope,
                 }
     return packages, list(findings.values())
 
@@ -203,8 +221,10 @@ def store_scan(conn, repo: str, packages: dict, findings: list[dict]) -> list[di
     Returns findings that are new for this repo."""
     ts = now_iso()
     conn.execute("DELETE FROM repo_packages WHERE repo=?", (repo,))
-    conn.executemany("INSERT OR REPLACE INTO repo_packages VALUES (?,?,?,?,?,?)",
-                     [(repo, eco, name, ver, lf, line) for (eco, name, ver, lf), line in packages.items()])
+    conn.executemany("INSERT OR REPLACE INTO repo_packages (repo,ecosystem,name,version,lockfile,line,scope) "
+                     "VALUES (?,?,?,?,?,?,?)",
+                     [(repo, eco, name, ver, lf, line, scope) for (eco, name, ver, lf), (line, scope)
+                      in packages.items()])
     new, seen = [], set()
     for f in findings:
         k = (repo, f["vuln_id"], f["package"], f["version"], f["lockfile"])
@@ -213,14 +233,17 @@ def store_scan(conn, repo: str, packages: dict, findings: list[dict]) -> list[di
                            "AND lockfile=?", k).fetchone()
         if row is None:
             conn.execute("INSERT INTO findings (repo,vuln_id,aliases,ecosystem,package,version,fixed,lockfile,line,"
-                         "summary,severity,first_seen,last_seen,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'open')",
+                         "summary,severity,first_seen,last_seen,status,scope) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?)",
                          (repo, f["vuln_id"], json.dumps(f["aliases"]), f["ecosystem"], f["package"], f["version"],
-                          f["fixed"], f["lockfile"], f["line"], f["summary"], f["severity"], ts, ts))
+                          f["fixed"], f["lockfile"], f["line"], f["summary"], f["severity"], ts, ts,
+                          f.get("scope", "")))
             new.append({**f, "repo": repo})
         else:
             conn.execute("UPDATE findings SET aliases=?, fixed=?, line=?, summary=?, severity=?, last_seen=?, "
-                         "status='open' WHERE repo=? AND vuln_id=? AND package=? AND version=? AND lockfile=?",
-                         (json.dumps(f["aliases"]), f["fixed"], f["line"], f["summary"], f["severity"], ts, *k))
+                         "status='open', scope=? WHERE repo=? AND vuln_id=? AND package=? AND version=? AND lockfile=?",
+                         (json.dumps(f["aliases"]), f["fixed"], f["line"], f["summary"], f["severity"], ts,
+                          f.get("scope", ""), *k))
     for r in conn.execute("SELECT repo,vuln_id,package,version,lockfile FROM findings WHERE repo=? AND status='open'",
                           (repo,)).fetchall():
         if tuple(r) not in seen:
@@ -249,8 +272,9 @@ def _compose_info(text: str) -> dict:
 def dependency_list(path: Path, packages: dict) -> list[dict]:
     root = str(Path(path).expanduser().resolve())
     return [{"ecosystem": eco, "name": name, "version": ver,
-             "lockfile": os.path.relpath(lf, root) if lf.startswith(root) else lf, "line": line}
-            for (eco, name, ver, lf), line in sorted(packages.items(), key=lambda kv: (kv[0][0], kv[0][1].lower(), kv[0][3]))]
+             "lockfile": os.path.relpath(lf, root) if lf.startswith(root) else lf, "line": line,
+             **({"scope": scope} if scope else {})}
+            for (eco, name, ver, lf), (line, scope) in sorted(packages.items(), key=lambda kv: (kv[0][0], kv[0][1].lower(), kv[0][3]))]
 
 
 def build_profile(path: Path, packages: dict | None = None) -> dict:

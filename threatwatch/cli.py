@@ -47,6 +47,8 @@ def cmd_match(conn, args):
     for r in res["results"]:
         if "components" in r:
             print(f"  [{r['repo']}] {r['match']}: {', '.join(r['components'])}")
+        elif "files" in r:
+            print(f"  [{r['repo']}] {r['match']}: {', '.join(r['files'])}")
         else:
             loc = f"{r['lockfile']}:{r['line']}" if r.get("line") else r.get("lockfile", "")
             vid = f" {r['vuln_id']}" if r.get("vuln_id") else ""
@@ -114,7 +116,7 @@ def cmd_repo(conn, args):
         return 1
     profile = loads(row["profile"], {})
     findings = [dict(f) for f in conn.execute(
-        "SELECT vuln_id, aliases, ecosystem, package, version, fixed, lockfile, line, severity, summary, first_seen "
+        "SELECT vuln_id, aliases, ecosystem, package, version, fixed, lockfile, line, severity, summary, first_seen, scope "
         "FROM findings WHERE repo=? AND status='open' ORDER BY CAST(severity AS REAL) DESC, package", (row["name"],))]
     for f in findings:
         f["aliases"] = loads(f["aliases"], [])
@@ -143,7 +145,8 @@ def cmd_repo(conn, args):
     print(f"  open findings: {len(findings)}")
     for f in findings:
         print(f"    {f['severity'] or '?':>4}  {f['vuln_id']:<22} {f['ecosystem']}/{f['package']} {f['version']} "
-              f"-> {f['fixed'] or 'no fix'}  ({f['lockfile']}:{f['line']})")
+              f"-> {f['fixed'] or 'no fix'}  ({f['lockfile']}{':' + str(f['line']) if f['line'] else ', transitive'})"
+              f"{'  [dev]' if f.get('scope') == 'dev' else ''}")
     return 0
 
 
@@ -173,6 +176,7 @@ def cmd_actor(conn, args):
     print(f"  aliases: {', '.join(info['aliases'])}")
     print(f"  updated: {info['modified'][:10]}")
     desc = re.sub(r"\(Citation:[^)]*\)", "", info["description"])
+    desc = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", desc)
     print(f"  {desc[:700]}")
     print(f"  techniques ({len(info['techniques'])}):")
     for t in info["techniques"]:
@@ -187,24 +191,23 @@ def cmd_recent(conn, args):
     cfg = C.load_config()
     th, kws = cfg["thresholds"], cfg.get("keywords") or []
     cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
+    # Each item's own date (KEV dateAdded, NVD/GHSA publish date); first_seen only as fallback.
     vids = {}
-    for r in conn.execute("SELECT cve_id, first_seen FROM kev"):
-        vids[r[0]] = r[1]
-    for r in conn.execute("SELECT cve_id, first_seen FROM cves"):
-        vids.setdefault(r[0], r[1])
-    for r in conn.execute("SELECT ghsa_id, cve_id, first_seen FROM advisories"):
-        vids.setdefault(r[1] or r[0], r[2])
+    for r in conn.execute("SELECT cve_id, date_added, first_seen FROM kev"):
+        vids[r[0]] = r[1] or r[2]
+    for r in conn.execute("SELECT cve_id, published, first_seen FROM cves"):
+        vids.setdefault(r[0], r[1] or r[2])
+    for r in conn.execute("SELECT ghsa_id, cve_id, published, first_seen FROM advisories"):
+        vids.setdefault(r[1] or r[0], r[2] or r[3])
     items = []
-    for vid, seen in vids.items():
-        dt = parse_date(seen)
+    for vid, when in vids.items():
+        dt = parse_date(when)
         if dt and dt >= cutoff:
-            it = {"id": vid, "sources": set(), "aliases": set(), "findings": []}
-            items.append(evaluate_vuln(conn, it, th))
+            items.append(evaluate_vuln(conn, {"id": vid, "sources": set(), "aliases": set(), "findings": []}, th))
     for r in conn.execute("SELECT * FROM news"):
-        dt = parse_date(r["first_seen"])
-        if dt and dt >= cutoff:
-            if args.all or keyword_hits(f"{r['title']} {r['summary']}", kws):
-                items.append(evaluate_news(conn, r, th, kws))
+        dt = parse_date(r["published"]) or parse_date(r["first_seen"])
+        if dt and dt >= cutoff and (args.all or keyword_hits(f"{r['title']} {r['summary']}", kws)):
+            items.append(evaluate_news(conn, r, th, kws))
     if not args.all:
         items = [i for i in items if i["reasons"]]
     items.sort(key=lambda i: (i["_score"], str(i.get("published") or "")), reverse=True)

@@ -49,14 +49,14 @@ CREATE TABLE IF NOT EXISTS repos (
   name TEXT PRIMARY KEY, path TEXT UNIQUE, note TEXT, head TEXT, profile TEXT,
   profiled_at TEXT, scanned_at TEXT);
 CREATE TABLE IF NOT EXISTS repo_packages (
-  repo TEXT, ecosystem TEXT, name TEXT, version TEXT, lockfile TEXT, line INTEGER,
+  repo TEXT, ecosystem TEXT, name TEXT, version TEXT, lockfile TEXT, line INTEGER, scope TEXT DEFAULT '',
   PRIMARY KEY (repo, ecosystem, name, version, lockfile));
 CREATE INDEX IF NOT EXISTS repo_packages_name ON repo_packages(name);
 
 CREATE TABLE IF NOT EXISTS findings (
   repo TEXT, vuln_id TEXT, aliases TEXT, ecosystem TEXT, package TEXT, version TEXT,
   fixed TEXT, lockfile TEXT, line INTEGER, summary TEXT, severity TEXT,
-  first_seen TEXT NOT NULL, last_seen TEXT, status TEXT DEFAULT 'open',
+  first_seen TEXT NOT NULL, last_seen TEXT, status TEXT DEFAULT 'open', scope TEXT DEFAULT '',
   PRIMARY KEY (repo, vuln_id, package, version, lockfile));
 
 -- High-signal items already printed, so each is reported once.
@@ -75,7 +75,21 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL" if str(path) != ":memory:" else "PRAGMA journal_mode=MEMORY")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+MIGRATIONS = {"repo_packages": {"scope": "TEXT DEFAULT ''"}, "findings": {"scope": "TEXT DEFAULT ''"}}
+
+
+def _migrate(conn):
+    """Add columns introduced after a database was first created."""
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, decl in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    conn.commit()
 
 
 def get_meta(conn, key, default=None):

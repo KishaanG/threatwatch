@@ -2,4 +2,4 @@
 # tw CLI launcher. Safe to symlink: resolves the real project directory.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-exec "$ROOT/.venv/bin/python" -m threatwatch.cli "$@"
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$ROOT/.venv/bin/python" -m threatwatch.cli "$@"
