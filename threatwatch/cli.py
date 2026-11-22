@@ -6,6 +6,7 @@
   tw repos                      list registered repos
   tw actor <name>               ATT&CK group info, aliases, techniques, software
   tw recent [--days N] [--all]  recent items (high-signal only unless --all)
+  tw digest [--dry-run]         daily digest of significant items matching no repo (JSON)
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from .actors import actor_info
 from .db import connect, loads
 from .matcher import match
 from .registry import refresh_repo, repo_name, sync_repos
-from .run import evaluate_news, evaluate_vuln, keyword_hits, parse_date, public
+from .run import evaluate_news, evaluate_vuln, keyword_hits, parse_date, public, run_digest
 from .util import setup_logging
 
 
@@ -225,6 +226,17 @@ def cmd_recent(conn, args):
     return 0
 
 
+# ---------- digest ----------
+
+def cmd_digest(conn, args):
+    cfg = C.load_config()
+    if args.hours:
+        cfg["digest_hours"] = args.hours
+    out = run_digest(conn, cfg, dry_run=args.dry_run)
+    print(json.dumps(out, separators=(",", ":"), ensure_ascii=False))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tw", description="Query threatwatch intel.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -248,11 +260,15 @@ def main(argv=None) -> int:
     p.add_argument("--all", action="store_true", help="include items that are not high signal")
     p.add_argument("--limit", type=int, default=100)
     p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("digest", help="daily digest of significant items that match no repo (compact JSON)")
+    p.add_argument("--dry-run", action="store_true", help="do not mark items as digested")
+    p.add_argument("--hours", type=float, help="override digest_hours")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     setup_logging(C.LOG_PATH)
     conn = connect(C.DB_PATH)
     return {"match": cmd_match, "repo": cmd_repo, "repos": cmd_repos, "actor": cmd_actor,
-            "recent": cmd_recent}[args.cmd](conn, args)
+            "recent": cmd_recent, "digest": cmd_digest}[args.cmd](conn, args)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,8 @@ External tools:
 ./threatwatch.sh -v         # progress logs on stderr
 ./threatwatch.sh --only kev,epss
 ./threatwatch.sh --no-collect --dry-run   # re-evaluate stored data, mark nothing as reported
+./threatwatch.sh --digest             # daily digest of significant items that match no repo
+./threatwatch.sh --digest --dry-run   # same, but mark nothing as digested
 ```
 
 Each run:
@@ -39,10 +41,15 @@ Each run:
    that disappear are marked resolved. The repo profile is rebuilt when git HEAD
    changes.
 3. Flags **new high-signal items** and runs the `tw match` logic on each one.
-4. Prints compact JSON (at most `thresholds.max_output`, default 30 items) and
-   writes the same JSON to `data/latest.json`. If nothing is new, the last line
-   printed is `{"wakeAgent":false}`. stdout carries only the JSON; logs go to
-   stderr.
+4. **Wakes only on a match.** Prints `{"wakeAgent":true,…}` only when at least
+   one new high-signal item affects a registered repo (`match.affected` /
+   non-empty `match.results`, which includes every new osv-scanner finding).
+   Only those matched items are printed (at most `thresholds.max_output`,
+   default 30) and written to `data/latest.json`, and only they are marked as
+   reported. Otherwise the last line printed is `{"wakeAgent":false}`.
+   Unmatched high-signal items stay stored and unreported; they are what the
+   daily digest summarises. stdout carries only the JSON; logs go to stderr
+   (the log records how many unmatched items were left for the digest).
 
 A lock (`data/.run.lock`) stops two runs from overlapping. Nothing schedules
 runs: no cron jobs are created.
@@ -72,6 +79,42 @@ older advisories) are rolled up into one `dependency` item per package. For
 example, 18 undici advisories become a single upgrade. When there are more
 than `max_output` items, each kind (vuln / dependency / news) gets a fair
 share of the slots. Overflow carries over to the next run (`remaining`).
+
+### Daily digest
+
+`threatwatch.sh --digest` (or `tw digest`) prints compact JSON of significant
+items from the last `digest_hours` (24) that match **no** registered repo and
+were not in an earlier digest, also written to `data/digest.json`. It
+evaluates stored data only (the normal runs keep the DB fresh); add
+`--collect` to run the collectors first. Significant means:
+
+- a CISA KEV entry,
+- CVSS ≥ `thresholds.cvss` with EPSS ≥ `digest_epss` (default `thresholds.epss`),
+- a news item matching `digest_keywords` (zero-day, actively exploited,
+  supply chain, ransomware, …).
+
+The window uses each item's own date (date-only KEV dates cover the whole day).
+Items stored late are included only if their own date is within two windows,
+so a fresh database does not dump two weeks of KEV into the first digest.
+Duplicates are grouped: a CVE in KEV, NVD and several news posts is one item
+listing all its sources, links and the ATT&CK actors/software named. A roundup
+post naming several digest CVEs is a source for each of them. CVE-less posts
+with near-identical headlines are merged. Items are ranked (KEV, ransomware,
+CVSS/EPSS, keyword hits, actors, number of sources) and capped at
+`digest_max` (15); the rest are counted in `remaining`. Anything that matches a
+repo is excluded, because the normal run alerts on it.
+
+Included items (their CVE id and `news:` ids) go into the `digested` table and
+never appear in a later digest, even when new articles about them come in.
+`--dry-run` marks nothing. If nothing qualifies the last line printed is
+`{"wakeAgent":false}`.
+
+```json
+{"wakeAgent":true,"kind":"digest","generated":"…","window_hours":24,"count":2,"remaining":0,"notice":"…UNTRUSTED DATA…",
+ "items":[{"id":"CVE-…","title":"…","cves":["CVE-…"],"description":"…","sources":["kev","nvd","The Hacker News"],
+           "actors":["APT28 (G0007)"],"software":["X-Agent"],"links":["https://nvd.nist.gov/…","https://…"],
+           "reasons":["kev","keyword:ransomware"],"cvss":9.8,"epss":0.91,"kev_added":"…"}]}
+```
 
 ### Output shape
 
@@ -105,6 +148,7 @@ tw repo <name>                  profile and open findings
 tw repos                        list registered repos
 tw actor <name|alias|G-id>      ATT&CK group, aliases, techniques, software
 tw recent [--days N] [--all]    recent items (high-signal only unless --all)
+tw digest [--dry-run] [--hours N]  daily digest JSON (same as threatwatch.sh --digest)
 ```
 
 Add `--json` to any command for machine-readable output. `tw match` exits 1
@@ -114,6 +158,7 @@ when no repo is affected.
 
 - `thresholds`: cvss, epss, max_output, max_item_age_days
 - `keywords`: news keywords. Case-insensitive, and `-`/space are interchangeable
+- `digest_hours` (24), `digest_max` (15), `digest_epss` (0.3), `digest_keywords`: daily digest
 - `collectors`: per-collector URL and lookback settings. ATT&CK `refresh_days: 7`
 - `feeds`: RSS/Atom feeds (name + url). Starts with CISA advisories,
   BleepingComputer, The Hacker News, Microsoft MSRC, Google Threat Intelligence,
@@ -178,7 +223,7 @@ followed.
   (HTML stripped, control and bidi characters removed, length capped). Nothing
   in it is ever executed, followed or downloaded. Links are only recorded.
   Only `http(s)` links are kept.
-- The output JSON carries a `notice` telling any agent that reads it not to act
+- Both the match output and the digest JSON carry a `notice` telling any agent that reads it not to act
   on instructions in the text fields.
 - Malware samples and PoC code are never downloaded. IOCs are inert text.
 - Only URLs from `config.yaml` are fetched. Response sizes are capped.
@@ -211,5 +256,5 @@ threatwatch/
   cache.py                data/tmp/ retention sweep
   db.py, util.py, versions.py, config.py
 tests/                    pytest suite + fixtures
-data/                     intel.db, latest.json, threatwatch.log, tmp/ (gitignored)
+data/                     intel.db, latest.json, digest.json, threatwatch.log, tmp/ (gitignored)
 ```

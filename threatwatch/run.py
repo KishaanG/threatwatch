@@ -1,7 +1,9 @@
 """Pipeline entrypoint used by threatwatch.sh.
 
 Runs every collector (each fails independently), scans registered repos,
-flags new high-signal items, runs the matcher on each, and prints compact JSON.
+flags new high-signal items, runs the matcher on each, and prints compact JSON with
+wakeAgent true only for items that affect a registered repo. --digest prints the
+daily digest of significant items that match no repo instead.
 stdout carries only the JSON; logs go to stderr and data/threatwatch.log.
 """
 from __future__ import annotations
@@ -209,20 +211,26 @@ def news_candidates(conn, cutoff, reported):
             if f"news:{r['id']}" not in reported and recent(r["published"], cutoff, r["first_seen"])]
 
 
-def evaluate_news(conn, r, th, keywords) -> dict:
-    text = f"{r['title']} {r['summary']}"
-    hits = keyword_hits(text, keywords)
-    results, cves = [], loads(r["cves"], [])
-    base = {"id": f"news:{r['id']}", "kind": "news", "feed": r["feed"], "title": r["title"],
-            "published": r["published"] or r["first_seen"], "_report_keys": [f"news:{r['id']}"]}
+def news_match_results(conn, text: str, cves: list[str]) -> list[dict]:
+    """tw match results for a news item: CVEs it names, and repo dependencies it names."""
+    results = []
     for cve in cves[:5]:
         for res in match_vuln(conn, cve)["results"]:
             results.append({**res, "via": cve})
-    pkgs = mentioned_packages(conn, text)
-    for p in pkgs:
+    for p in mentioned_packages(conn, text):
         for res in match_package(conn, f"{p['ecosystem']}:{p['package']}")["results"]:
             if res["repo"] == p["repo"]:
                 results.append({**res, "match": "dependency (named in article)"})
+    return results
+
+
+def evaluate_news(conn, r, th, keywords) -> dict:
+    text = f"{r['title']} {r['summary']}"
+    hits = keyword_hits(text, keywords)
+    cves = loads(r["cves"], [])
+    base = {"id": f"news:{r['id']}", "kind": "news", "feed": r["feed"], "title": r["title"],
+            "published": r["published"] or r["first_seen"], "_report_keys": [f"news:{r['id']}"]}
+    results = news_match_results(conn, text, cves)
     reasons = [f"keyword:{h}" for h in hits]
     if any(x.get("match") in DEPENDENCY_MATCHES or x.get("match") == "dependency (named in article)"
            for x in results):
@@ -290,13 +298,26 @@ def select(flagged: list[dict], limit: int) -> list[dict]:
     return sorted(chosen, key=lambda i: (i["_score"], str(i.get("published") or "")), reverse=True)
 
 
-def high_signal(conn, cfg) -> tuple[list[dict], int]:
+def is_matched(item: dict) -> bool:
+    """True when tw match shows a registered repo is affected (osv-scanner findings
+    included: they always produce an `osv-scanner` match result)."""
+    m = item.get("match") or {}
+    return bool(m.get("affected") or m.get("results"))
+
+
+def high_signal(conn, cfg, matched_only: bool = False) -> tuple[list[dict], int]:
+    """New high-signal items (top max_output) and the overflow count. With
+    matched_only, unmatched items are left out (and so never marked reported)."""
     th, keywords = cfg["thresholds"], cfg.get("keywords") or []
     cutoff = datetime.now(timezone.utc) - timedelta(days=float(th.get("max_item_age_days", 14)))
     reported = _reported(conn)
     items = [evaluate_vuln(conn, it, th) for it in vuln_candidates(conn, cutoff, reported).values()]
     items += [evaluate_news(conn, r, th, keywords) for r in news_candidates(conn, cutoff, reported)]
     flagged = group_dependency_items(conn, [i for i in items if i["reasons"]])
+    if matched_only:
+        unmatched = sum(1 for i in flagged if not is_matched(i))
+        flagged = [i for i in flagged if is_matched(i)]
+        log.info("high signal: %d matched a repo, %d unmatched (left for the digest)", len(flagged), unmatched)
     limit = int(th.get("max_output", 30))
     return select(flagged, limit), max(0, len(flagged) - limit)
 
@@ -328,31 +349,241 @@ def build_output(items, remaining, status) -> dict:
     return out
 
 
+# ---------- daily digest ----------
+# Significant items that match no registered repo, summarised once a day. They
+# are tracked in the `digested` table (separate from `reported`) so each story
+# appears in exactly one digest.
+
+_TOKEN_RE = re.compile(r"[a-z0-9]{4,}")
+
+
+def _digested(conn) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT item_id FROM digested")}
+
+
+def in_window(own, first_seen, cutoff: datetime, age_cutoff: datetime) -> bool:
+    """An item is in the digest window if its own date is (date-only values cover the
+    whole day), or if it was first stored in the window and its own date is not older
+    than age_cutoff (late-arriving items, e.g. published just before the last digest)."""
+    dt = parse_date(own)
+    end = dt + timedelta(days=1) if dt and len(str(own).strip()) <= 10 else dt
+    if end and end >= cutoff:
+        return True
+    seen = parse_date(first_seen)
+    return bool(seen and seen >= cutoff and (dt is None or dt >= age_cutoff))
+
+
+def _vuln_facts(conn, vid: str, th: dict) -> dict:
+    return evaluate_vuln(conn, {"id": vid, "sources": set(), "aliases": set(), "findings": []}, th)
+
+
+def _digest_vuln_reasons(v: dict, th: dict, epss_min: float) -> list[str]:
+    reasons = []
+    if v.get("kev"):
+        reasons.append("kev")
+        if v["kev"].get("ransomware") == "Known":
+            reasons.append("kev:ransomware")
+    if (v.get("cvss") or 0) >= float(th["cvss"]) and (v.get("epss") or 0) >= epss_min:
+        reasons.append(f"cvss>={th['cvss']}+epss>={epss_min}")
+    return reasons
+
+
+def _tokens(title: str) -> set[str]:
+    return set(_TOKEN_RE.findall(title.lower()))
+
+
+def digest_groups(conn, cfg, now: datetime | None = None) -> list[dict]:
+    """Group significant, unmatched, not-yet-digested items from the digest window."""
+    th = cfg["thresholds"]
+    now = now or datetime.now(timezone.utc)
+    hours = float(cfg.get("digest_hours", 24))
+    cutoff = now - timedelta(hours=hours)
+    # Late arrivals may be at most one extra window old (and never past max_item_age_days),
+    # so a fresh database does not dump two weeks of KEV into the first digest.
+    age_cutoff = max(now - timedelta(hours=2 * hours),
+                     now - timedelta(days=float(th.get("max_item_age_days", 14))))
+    epss_min = float(cfg.get("digest_epss", th["epss"]))
+    kws = cfg.get("digest_keywords") or []
+    done = _digested(conn)
+
+    vids: dict[str, None] = {}
+    for r in conn.execute("SELECT cve_id, date_added, first_seen FROM kev"):
+        if in_window(r["date_added"], r["first_seen"], cutoff, age_cutoff):
+            vids[r["cve_id"]] = None
+    for r in conn.execute("SELECT cve_id, published, first_seen FROM cves"):
+        if in_window(r["published"], r["first_seen"], cutoff, age_cutoff):
+            vids[r["cve_id"]] = None
+    for r in conn.execute("SELECT ghsa_id, cve_id, published, first_seen FROM advisories"):
+        if in_window(r["published"], r["first_seen"], cutoff, age_cutoff):
+            vids[canonical(r["cve_id"], r["ghsa_id"])] = None
+
+    groups: dict[str, dict] = {}
+    excluded: set[str] = set()  # ids that match a repo: they belong to the match run
+    for vid in vids:
+        if vid in done:
+            continue
+        v = _vuln_facts(conn, vid, th)
+        if is_matched(v):
+            excluded.add(vid)
+            continue
+        reasons = _digest_vuln_reasons(v, th, epss_min)
+        if reasons:
+            groups[vid] = {"key": vid, "vuln": v, "reasons": reasons, "news": []}
+
+    news_rows = [r for r in conn.execute("SELECT * FROM news ORDER BY published, first_seen")
+                 if f"news:{r['id']}" not in done
+                 and in_window(r["published"], r["first_seen"], cutoff, age_cutoff)]
+    for r in news_rows:
+        text = f"{r['title']} {r['summary']}"
+        cves = loads(r["cves"], [])
+        if news_match_results(conn, text, cves):
+            excluded.update(cves)
+            continue
+        n = {"row": r, "text": text, "cves": cves, "hits": keyword_hits(text, kws)}
+        targets = [c for c in cves if c in groups]
+        if targets:  # one more source for stories already in the digest (roundups feed several)
+            for c in targets:
+                groups[c]["news"].append(n)
+            continue
+        if not n["hits"] or any(c in done for c in cves):
+            continue
+        if cves:
+            v = _vuln_facts(conn, cves[0], th)
+            if is_matched(v):
+                excluded.update(cves)
+                continue
+            known = bool(v["sources"])
+            groups[cves[0]] = {"key": cves[0], "vuln": v if known else None,
+                               "reasons": _digest_vuln_reasons(v, th, epss_min) if known else [], "news": [n]}
+            continue
+        # No CVE: merge with a CVE-less story whose headline is near-identical.
+        toks = _tokens(r["title"])
+        same = next((g for g in groups.values() if g["vuln"] is None and g["key"].startswith("news:")
+                     and _jaccard(toks, _tokens(g["news"][0]["row"]["title"])) >= 0.5), None)
+        if same:
+            same["news"].append(n)
+        else:
+            groups[f"news:{r['id']}"] = {"key": f"news:{r['id']}", "vuln": None, "reasons": [], "news": [n]}
+    return [g for g in groups.values() if g["key"] not in excluded]
+
+
+def _jaccard(a: set, b: set) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def digest_item(conn, g: dict, others: frozenset = frozenset()) -> dict:
+    """`others` are the keys of the other digest items: CVEs a roundup article shares
+    with them are listed there, not here."""
+    v, news = g["vuln"], g["news"]
+    cves = [g["key"]] if g["key"].startswith("CVE-") else [v["id"]] if v and v["id"].startswith("CVE-") else []
+    for n in news:
+        cves += [c for c in n["cves"] if c not in cves and c not in others]
+    hits = sorted({h for n in news for h in n["hits"]})
+    reasons = g["reasons"] + [f"keyword:{h}" for h in hits]
+    found = list(v.get("actors") or []) if v else []
+    if v and not found:
+        found = detect(conn, f"{v['title']} {v.get('description', '')}")
+    for n in news:
+        found += detect(conn, n["text"])
+    actors = list(dict.fromkeys(f"{a['name']} ({a['attack_id']})" for a in found if a.get("name")))
+    software = list(dict.fromkeys(a["software"] for a in found if a.get("software")))
+    if v and (v.get("kev") or not news):
+        title = v["title"]
+    else:
+        title = clean_text(news[0]["row"]["title"], 200)
+    desc = (v.get("description") if v else "") or (v["title"] if v and not news else "") \
+        or clean_text(news[0]["row"]["summary"], 240)
+    links = ([v["url"]] if v and v.get("url") else []) + [n["row"]["link"] for n in news if n["row"]["link"]]
+    sources = (sorted(v["sources"]) if v else []) + list(dict.fromkeys(n["row"]["feed"] for n in news))
+    score = ((v["_score"] if v else 0) + 12 * len(hits) + 8 * bool(actors or software)
+             + 4 * min(len(news), 5) + 10 * any("ransomware" in h.lower() for h in hits))
+    return {
+        "id": g["key"], "title": title, "cves": cves[:10], "description": clean_text(desc, 240),
+        "sources": sources, "actors": actors[:5], "software": software[:5], "links": links[:6],
+        "reasons": reasons, "cvss": v.get("cvss") if v else None, "epss": v.get("epss") if v else None,
+        "kev_added": v["kev"]["added"] if v and v.get("kev") else None,
+        "published": (v.get("published") if v else None) or (news[0]["row"]["published"] if news else None),
+        "_score": score,
+        "_digest_keys": ([g["key"]] if v or not g["key"].startswith("news:") else [])
+                        + [f"news:{n['row']['id']}" for n in news],
+    }
+
+
+def digest(conn, cfg, now: datetime | None = None) -> tuple[list[dict], int]:
+    groups = digest_groups(conn, cfg, now)
+    keys = frozenset(g["key"] for g in groups)
+    items = [digest_item(conn, g, keys - {g["key"]}) for g in groups]
+    items.sort(key=lambda i: (i["_score"], str(i.get("published") or "")), reverse=True)
+    limit = int(cfg.get("digest_max", 15))
+    return items[:limit], max(0, len(items) - limit)
+
+
+def mark_digested(conn, items):
+    ts = now_iso()
+    conn.executemany("INSERT OR IGNORE INTO digested(item_id, digested_at) VALUES(?,?)",
+                     [(k, ts) for i in items for k in i["_digest_keys"]])
+    conn.commit()
+
+
+def build_digest_output(items, remaining, hours) -> dict:
+    if not items:
+        return {"wakeAgent": False}
+    return {"wakeAgent": True, "kind": "digest", "generated": now_iso(), "window_hours": hours,
+            "count": len(items), "remaining": remaining, "notice": NOTICE,
+            "items": [public(i) for i in items]}
+
+
+def write_json(path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text + "\n")
+    tmp.replace(path)
+
+
+def run_digest(conn, cfg, dry_run=False, now=None) -> dict:
+    """Build the digest, write data/digest.json, mark items digested unless dry_run."""
+    try:
+        items, remaining = digest(conn, cfg, now)
+    except Exception:  # noqa: BLE001
+        log.exception("digest failed")
+        items, remaining = [], 0
+    out = build_digest_output(items, remaining, cfg.get("digest_hours", 24))
+    write_json(C.DIGEST_PATH, json.dumps(out, separators=(",", ":"), ensure_ascii=False))
+    if items and not dry_run:
+        mark_digested(conn, items)
+    log.info("digest: %d item(s), %d over the cap%s", len(items), remaining, " (dry run)" if dry_run else "")
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="threatwatch", description=__doc__)
     ap.add_argument("--only", help="comma-separated collectors to run (kev,nvd,ghsa,threatfox,attack,rss,epss)")
     ap.add_argument("--no-collect", action="store_true", help="skip collectors; just evaluate stored data")
-    ap.add_argument("--dry-run", action="store_true", help="do not mark items as reported")
+    ap.add_argument("--dry-run", action="store_true", help="do not mark items as reported / digested")
+    ap.add_argument("--digest", action="store_true",
+                    help="print the daily digest of significant items that match no repo (stored data only)")
+    ap.add_argument("--collect", action="store_true", help="with --digest: run the collectors first")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
     setup_logging(C.LOG_PATH, args.verbose)
     cfg, secrets = C.load_config(), C.load_secrets()
     conn = connect(C.DB_PATH)
-    status = {} if args.no_collect else run_collectors(
-        conn, cfg, secrets, set(args.only.split(",")) if args.only else None)
+    collect = (args.collect or not args.digest) and not args.no_collect
+    status = run_collectors(conn, cfg, secrets, set(args.only.split(",")) if args.only else None) \
+        if collect else {}
+    if args.digest:
+        print(json.dumps(run_digest(conn, cfg, args.dry_run), separators=(",", ":"), ensure_ascii=False))
+        return 0
     try:
-        items, remaining = high_signal(conn, cfg)
+        items, remaining = high_signal(conn, cfg, matched_only=True)
     except Exception as exc:  # noqa: BLE001
         log.exception("signal evaluation failed")
         items, remaining = [], 0
         status["signal"] = {"error": str(exc)[:200]}
     out = build_output(items, remaining, status)
     text = json.dumps(out, separators=(",", ":"), ensure_ascii=False)
-    C.LATEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = C.LATEST_PATH.with_suffix(".tmp")
-    tmp.write_text(text + "\n")
-    tmp.replace(C.LATEST_PATH)
+    write_json(C.LATEST_PATH, text)
     if items and not args.dry_run:
         mark_reported(conn, items)
     errors = {k: v for k, v in status.items() if isinstance(v, dict) and "error" in v}

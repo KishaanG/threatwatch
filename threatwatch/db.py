@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS findings (
 
 -- High-signal items already printed, so each is reported once.
 CREATE TABLE IF NOT EXISTS reported (item_id TEXT PRIMARY KEY, reported_at TEXT);
+
+-- Items already included in a daily digest (vuln ids and news:<id>), so none repeats.
+CREATE TABLE IF NOT EXISTS digested (item_id TEXT PRIMARY KEY, digested_at TEXT);
 """
 
 

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # threatwatch entrypoint: run all collectors, scan repos, print new high-signal
-# items (with tw match results) as compact JSON, also written to data/latest.json.
-# When nothing is new the last line printed is {"wakeAgent": false}.
+# items that affect a registered repo (with tw match results) as compact JSON,
+# also written to data/latest.json. When no new item matches a repo the last
+# line printed is {"wakeAgent": false}.
+#   --digest [--dry-run]  daily digest of significant items that match no repo
+#                         (stored data; add --collect to collect first) -> data/digest.json
 set -uo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 cd "$ROOT" || exit 1

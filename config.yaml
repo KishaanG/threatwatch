@@ -25,6 +25,23 @@ keywords:
   - ransomware
   - wormable
 
+# Daily digest (`threatwatch.sh --digest` / `tw digest`): significant items from
+# the last digest_hours that match NO registered repo and were not in an earlier
+# digest. Significant = CISA KEV addition, CVSS >= thresholds.cvss with
+# EPSS >= digest_epss (defaults to thresholds.epss), or a news item matching one
+# of digest_keywords. Duplicates (same CVE across KEV/NVD/news) are one item.
+digest_hours: 24
+digest_max: 15       # max items per digest; the rest stay eligible while in the window
+digest_epss: 0.3
+digest_keywords:
+  - zero-day
+  - 0-day
+  - actively exploited
+  - exploited in the wild
+  - active exploitation
+  - supply chain
+  - ransomware
+
 collectors:
   kev:
     url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json

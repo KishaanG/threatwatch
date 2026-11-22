@@ -13,6 +13,7 @@ DATA_DIR = Path(os.environ.get("THREATWATCH_DATA", ROOT / "data"))
 DB_PATH = DATA_DIR / "intel.db"
 LOG_PATH = DATA_DIR / "threatwatch.log"
 LATEST_PATH = DATA_DIR / "latest.json"
+DIGEST_PATH = DATA_DIR / "digest.json"
 
 DEFAULTS = {
     "thresholds": {"cvss": 9.0, "epss": 0.3, "max_output": 30, "max_item_age_days": 14},
@@ -21,6 +22,10 @@ DEFAULTS = {
     "feeds": [],
     "repos": [],
     "cache_retention_hours": 24,
+    "digest_hours": 24,
+    "digest_max": 15,
+    "digest_keywords": ["zero-day", "0-day", "actively exploited", "exploited in the wild", "active exploitation",
+                        "supply chain", "ransomware"],
 }
 
 
