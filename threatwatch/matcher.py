@@ -8,7 +8,7 @@ from .db import loads
 from .registry import components
 from .versions import in_range, key as vkey
 
-VULN_ID_RE = re.compile(r"^(CVE-\d{4}-\d+|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|PYSEC-\d{4}-\d+|"
+VULN_ID_RE = re.compile(r"^(CVE-\d{4}-\d+|GHSA(-[a-z0-9]{4}){3}|PYSEC-\d{4}-\d+|"
                         r"GO-\d{4}-\d+|RUSTSEC-\d{4}-\d+|OSV-\d{4}-\d+|MAL-\d{4}-\d+|[A-Z]+-\d{4}-[\w-]+)$", re.I)
 ECOSYSTEM_ALIASES = {"pip": "PyPI", "pypi": "PyPI", "python": "PyPI", "npm": "npm", "node": "npm",
                      "go": "Go", "golang": "Go", "cargo": "crates.io", "rust": "crates.io", "crates.io": "crates.io",

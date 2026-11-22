@@ -133,7 +133,8 @@ class LineFinder:
         elif base in ("yarn.lock", "pnpm-lock.yaml"):
             pats = [rf'^"?/?{q}@', rf"^\s+/?{q}@", rf"^\s+'?/?{q}@"]
         elif base.endswith(".txt") or base.endswith(".in"):
-            pats = [rf"^\s*{q.replace(r'\-', '[-_.]').replace(r'_', '[-_.]')}\s*(\[|==|>=|<=|~=|!=|<|>|=|$|;|\s)"]
+            norm = "[-_.]".join(map(re.escape, re.split(r"[-_.]", name)))  # PEP 503 name forms
+            pats = [rf"^\s*{norm}\s*(\[|==|>=|<=|~=|!=|<|>|=|$|;|\s)"]
         elif base in ("poetry.lock", "uv.lock", "Cargo.lock", "pdm.lock"):
             pats = [rf'^name\s*=\s*"{q}"']
         elif base == "go.mod" or base == "go.sum":

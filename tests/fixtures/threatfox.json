@@ -1,0 +1,3 @@
+{"query_status": "ok", "data": [
+ {"id": "1500001", "ioc": "198.51.100.23:443", "threat_type": "botnet_cc", "ioc_type": "ip:port", "malware": "win.lumma", "malware_printable": "Lumma Stealer", "confidence_level": 100, "first_seen": "2026-11-21 10:00:00 UTC", "tags": ["Lumma", "stealer"], "reference": "https://example.invalid/report"},
+ {"id": "1500002", "ioc": "hxxp://evil.invalid/payload.exe", "threat_type": "payload_delivery", "ioc_type": "url", "malware": "win.lumma", "malware_printable": "Lumma Stealer", "confidence_level": 75, "first_seen": "2026-11-21 11:00:00 UTC", "tags": null, "reference": null}]}

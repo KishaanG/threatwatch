@@ -1,0 +1,15 @@
+{"type": "bundle", "id": "bundle--1", "objects": [
+ {"type": "intrusion-set", "id": "intrusion-set--1", "name": "APT28", "aliases": ["APT28", "Fancy Bear", "Sofacy"], "description": "Russian group.", "modified": "2026-07-31T00:00:00Z",
+  "external_references": [{"source_name": "mitre-attack", "external_id": "G0007", "url": "https://attack.mitre.org/groups/G0007"}]},
+ {"type": "intrusion-set", "id": "intrusion-set--2", "name": "Old Group", "aliases": ["Old Group"], "revoked": true,
+  "external_references": [{"source_name": "mitre-attack", "external_id": "G9999"}]},
+ {"type": "intrusion-set", "id": "intrusion-set--3", "name": "Scattered Spider", "aliases": ["Scattered Spider", "Octo Tempest"], "description": "Social engineering.", "modified": "2026-07-31T00:00:00Z",
+  "external_references": [{"source_name": "mitre-attack", "external_id": "G1015", "url": "https://attack.mitre.org/groups/G1015"}]},
+ {"type": "attack-pattern", "id": "attack-pattern--1", "name": "Phishing", "kill_chain_phases": [{"kill_chain_name": "mitre-attack", "phase_name": "initial-access"}],
+  "external_references": [{"source_name": "mitre-attack", "external_id": "T1566", "url": "https://attack.mitre.org/techniques/T1566"}]},
+ {"type": "attack-pattern", "id": "attack-pattern--2", "name": "Deprecated Thing", "x_mitre_deprecated": true, "external_references": [{"source_name": "mitre-attack", "external_id": "T0000"}]},
+ {"type": "malware", "id": "malware--1", "name": "X-Agent", "x_mitre_aliases": ["X-Agent", "CHOPSTICK"], "external_references": [{"source_name": "mitre-attack", "external_id": "S0161"}]},
+ {"type": "relationship", "id": "relationship--1", "relationship_type": "uses", "source_ref": "intrusion-set--1", "target_ref": "attack-pattern--1"},
+ {"type": "relationship", "id": "relationship--2", "relationship_type": "uses", "source_ref": "intrusion-set--1", "target_ref": "malware--1"},
+ {"type": "relationship", "id": "relationship--3", "relationship_type": "uses", "source_ref": "intrusion-set--1", "target_ref": "attack-pattern--2"}
+]}

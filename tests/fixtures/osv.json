@@ -1,0 +1,17 @@
+{"results": [
+ {"source": {"path": "{ROOT}/frontend/package-lock.json", "type": "lockfile"},
+  "packages": [
+   {"package": {"name": "leftpad-pro", "version": "1.3.0", "ecosystem": "npm"},
+    "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-cccc", "aliases": ["CVE-2026-3001"], "summary": "prototype pollution",
+      "affected": [{"package": {"name": "leftpad-pro", "ecosystem": "npm"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "1.4.2"}]}]},
+                   {"package": {"name": "leftpad-pro", "ecosystem": "npm"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "2.0.0"}, {"fixed": "2.0.5"}]}]}]}],
+    "groups": [{"ids": ["GHSA-aaaa-bbbb-cccc"], "aliases": ["CVE-2026-3001", "GHSA-aaaa-bbbb-cccc"], "max_severity": "9.1"}]},
+   {"package": {"name": "devtool", "version": "2.0.0", "ecosystem": "npm"},
+    "vulnerabilities": [{"id": "GHSA-dev0-dev0-dev0", "aliases": [], "summary": "dev tool DoS",
+      "affected": [{"package": {"name": "devtool"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "2.0.1"}]}]}]}],
+    "groups": [{"ids": ["GHSA-dev0-dev0-dev0"], "aliases": ["GHSA-dev0-dev0-dev0"], "max_severity": "5.3"}]}]},
+ {"source": {"path": "{ROOT}/api/requirements.txt", "type": "lockfile"},
+  "packages": [
+   {"package": {"name": "fastapi", "version": "", "ecosystem": "PyPI"}},
+   {"package": {"name": "requests-toolkit", "version": "0.8.1", "ecosystem": "PyPI"}}]}
+]}

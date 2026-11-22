@@ -1,0 +1,15 @@
+{"resultsPerPage": 3, "startIndex": 0, "totalResults": 3, "format": "NVD_CVE", "version": "2.0",
+ "vulnerabilities": [
+  {"cve": {"id": "CVE-2026-2001", "published": "2026-11-20T10:15:00.000", "lastModified": "2026-11-20T12:00:00.000",
+    "descriptions": [{"lang": "en", "value": "Remote code execution in Example Gateway before 2.1."}, {"lang": "es", "value": "Ejecución remota."}],
+    "metrics": {"cvssMetricV31": [{"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "baseScore": 9.8, "baseSeverity": "CRITICAL"}}]},
+    "configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": true, "criteria": "cpe:2.3:a:example:gateway:*:*:*:*:*:*:*:*"}]}]}],
+    "references": [{"url": "https://example.invalid/adv/1"}, {"url": "javascript:alert(1)"}]}},
+  {"cve": {"id": "CVE-2026-2002", "published": "2026-11-20T11:00:00.000", "lastModified": "2026-11-20T11:00:00.000",
+    "descriptions": [{"lang": "en", "value": "Medium issue."}],
+    "metrics": {"cvssMetricV31": [{"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "vectorString": "x", "baseScore": 6.1, "baseSeverity": "MEDIUM"}}]}}},
+  {"cve": {"id": "CVE-2026-2003", "published": "2026-11-20T11:30:00.000", "lastModified": "2026-11-20T11:30:00.000",
+    "descriptions": [{"lang": "en", "value": "Critical flaw scored only in CVSS 4.0."}],
+    "metrics": {"cvssMetricV40": [{"source": "cna@example.invalid", "type": "Secondary", "cvssData": {"version": "4.0", "vectorString": "CVSS:4.0/AV:N", "baseScore": 9.3, "baseSeverity": "CRITICAL"}}],
+                "cvssMetricV31": [{"source": "cna@example.invalid", "type": "Secondary", "cvssData": {"version": "3.1", "vectorString": "x", "baseScore": 8.1, "baseSeverity": "HIGH"}}]}}}
+ ]}

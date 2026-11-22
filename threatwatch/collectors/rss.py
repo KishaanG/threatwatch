@@ -2,9 +2,9 @@
 are recorded but never fetched."""
 from __future__ import annotations
 
+import calendar
 import hashlib
 import logging
-import time
 from datetime import datetime, timezone
 
 import feedparser
@@ -22,7 +22,7 @@ def _published(entry) -> str:
         t = entry.get(key)
         if t:
             try:
-                return datetime.fromtimestamp(time.mktime(t), timezone.utc).replace(microsecond=0).isoformat()
+                return datetime.fromtimestamp(calendar.timegm(t), timezone.utc).replace(microsecond=0).isoformat()
             except (OverflowError, ValueError, TypeError):
                 pass
     return ""
