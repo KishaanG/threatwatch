@@ -20,6 +20,7 @@ DEFAULTS = {
     "collectors": {},
     "feeds": [],
     "repos": [],
+    "cache_retention_hours": 24,
 }
 
 
@@ -28,7 +29,8 @@ def load_config(path: Path | None = None) -> dict:
     cfg = {}
     if path.exists():
         cfg = yaml.safe_load(path.read_text()) or {}
-    out = {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in DEFAULTS.items()}
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
+           for k, v in DEFAULTS.items()}
     for k, v in cfg.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k].update(v)

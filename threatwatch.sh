@@ -22,6 +22,9 @@ if [ ! -x .venv/bin/python ]; then
   exit 1
 fi
 
+# Remove leftovers older than cache_retention_hours from data/tmp/ (never fatal).
+.venv/bin/python -m threatwatch.cache || true
+
 .venv/bin/python -m threatwatch.run "$@"
 rc=$?
 if [ $rc -ne 0 ]; then

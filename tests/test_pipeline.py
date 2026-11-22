@@ -13,7 +13,7 @@ def load_all(conn, cfg, osv_report):
     nvd.ingest(conn, fixture_json("nvd.json"), 9.0)
     ghsa.ingest(conn, ghsa.parse_lines(fixture_text("ghsa.jsonl")))
     epss.ingest(conn, fixture_json("epss.json"))
-    threatfox.ingest(conn, fixture_json("threatfox.json"))
+    threatfox.ingest(conn, fixture_json("threatfox.json"), days=36500)
     attack.ingest(conn, fixture_json("attack.json"))
     rss.ingest(conn, "Example", (FIX / "rss.xml").read_bytes())
     run.scan_repos(conn, cfg, scanner=lambda p: osv_report)

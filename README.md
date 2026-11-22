@@ -119,6 +119,8 @@ when no repo is affected.
   BleepingComputer, The Hacker News, Microsoft MSRC, Google Threat Intelligence,
   Unit 42 and Cisco Talos
 - `repos`: `path` plus a one-line `note` on how the repo is deployed
+- `cache_retention_hours`: maximum age of leftover files in `data/tmp/` (default 24)
+- `collectors.threatfox`: `url` template containing `{key}`, `days` window (default 1)
 
 ## Sources
 
@@ -128,10 +130,47 @@ when no repo is affected.
 | nvd | NVD CVE API 2.0 | newly published CVEs with CVSS ≥ `min_cvss` (v4.0 > v3.1 > v3.0), continues from the last fetch window |
 | ghsa | `gh api /advisories` | reviewed, critical + high |
 | epss | FIRST EPSS API | every CVE in the DB, refreshed daily |
-| threatfox | abuse.ch ThreatFox | `ABUSECH_KEY` from `.env`; skipped quietly if missing. IOCs stored as text |
+| threatfox | abuse.ch ThreatFox `recent.json` export | `ABUSECH_KEY` from `.env`; skipped quietly if missing. IOCs first seen within `days` (default 1) stored as text. See below |
 | attack | MITRE ATT&CK enterprise STIX | groups, aliases, techniques, software; weekly |
 | rss | feeds in `config.yaml` | each feed fails independently |
 | repos | osv-scanner + file scan | languages, frameworks, dependencies with versions, Docker base images, web server configs, infra hints, exposed ports |
+
+### ThreatFox
+
+The `get_iocs` API response is intermittently cut short server-side, so the
+collector downloads the authenticated export instead:
+`https://threatfox-api.abuse.ch/v2/files/exports/{key}/recent.json` (about 5.5 MB,
+regenerated every 5 minutes). The export is a JSON object keyed by IOC id, and
+each value is a list of IOC records. Only records whose `first_seen_utc` (or
+`first_seen`) falls within `collectors.threatfox.days` are stored. Records with
+no parseable date are skipped.
+
+- The body is streamed to a temp file in `data/tmp/threatfox/`, not held in
+  memory. If the stream breaks (`ChunkedEncodingError`, connection error,
+  timeout or a short read), the download resumes with
+  `Range: bytes=<received>-` until it reaches the size given by
+  `Content-Range`/`Content-Length`. Limits: 60 requests (`max_requests`) and
+  50 MB (`max_bytes`). If the ETag changes mid-download, or the server ignores
+  the Range header, the download restarts from byte 0.
+- The download must have exactly the expected byte count and parse as JSON. If
+  the ETag is a 32-hex MD5, the file's MD5 must also match it. If any check
+  fails, the collector fails and the error is logged and reported in
+  `collector_errors`. The rest of the run carries on.
+- The temp file is deleted in a `finally` block as soon as ingestion finishes or
+  fails.
+- The key is part of the URL path. It is redacted (`***`) from every log line,
+  exception message and status entry. Exceptions are re-raised without the
+  original traceback chain. The export is fetched without urllib3's retry
+  adapter, whose warnings would print the URL. The file logger and stderr logger
+  also redact any registered secret as a second layer of protection.
+
+### Temp file retention
+
+`data/tmp/` holds only in-flight downloads. At the start of every ThreatFox
+collector run, and once per `threatwatch.sh` run (`python -m threatwatch.cache`),
+files in `data/tmp/` older than `cache_retention_hours` (default 24) are deleted
+so leftovers from crashed runs never build up. Symlinks are removed but never
+followed.
 
 ## Security rules
 
@@ -169,7 +208,8 @@ threatwatch/
   actors.py               ATT&CK lookup and actor detection
   run.py                  pipeline + high-signal evaluation + output
   cli.py                  tw
+  cache.py                data/tmp/ retention sweep
   db.py, util.py, versions.py, config.py
 tests/                    pytest suite + fixtures
-data/                     intel.db, latest.json, threatwatch.log (gitignored)
+data/                     intel.db, latest.json, threatwatch.log, tmp/ (gitignored)
 ```

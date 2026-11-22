@@ -22,6 +22,39 @@ CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 
 log = logging.getLogger("threatwatch")
 
+# Secret values that must never reach a log line (see register_secret / redact).
+_SECRETS: set[str] = set()
+
+
+def register_secret(value: str | None) -> None:
+    """Mark a value (e.g. an API key embedded in a URL) for redaction in all
+    threatwatch log output. Its URL-quoted form is redacted as well."""
+    from urllib.parse import quote
+    if value and len(value) >= 4:
+        _SECRETS.add(value)
+        _SECRETS.add(quote(value, safe=""))
+
+
+def redact(text, extra: tuple[str, ...] = ()) -> str:
+    text = str(text)
+    for s in sorted({*_SECRETS, *(e for e in extra if e)}, key=len, reverse=True):
+        text = text.replace(s, "***")
+    return text
+
+
+class RedactFilter(logging.Filter):
+    """Handler filter: replaces registered secrets in the formatted message and traceback."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _SECRETS:
+            record.msg, record.args = redact(record.getMessage()), None
+            if record.exc_info:
+                record.exc_text = redact(logging.Formatter().formatException(record.exc_info))
+                record.exc_info = None
+            if record.stack_info:
+                record.stack_info = redact(record.stack_info)
+        return True
+
 
 def setup_logging(log_path: Path | None = None, verbose: bool = False) -> None:
     root = logging.getLogger("threatwatch")
@@ -32,12 +65,14 @@ def setup_logging(log_path: Path | None = None, verbose: bool = False) -> None:
     err = logging.StreamHandler(sys.stderr)
     err.setLevel(logging.INFO if verbose else logging.WARNING)
     err.setFormatter(fmt)
+    err.addFilter(RedactFilter())
     root.addHandler(err)
     if log_path:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         fh = logging.FileHandler(log_path)
         fh.setLevel(logging.INFO)
         fh.setFormatter(fmt)
+        fh.addFilter(RedactFilter())
         root.addHandler(fh)
 
 

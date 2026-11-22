@@ -1,5 +1,9 @@
 # threatwatch configuration. Edit freely; it is re-read on every run.
 
+# Scratch downloads live in data/tmp/ and are deleted right after use; anything
+# older than this (e.g. left by a crashed run) is swept at the start of each run.
+cache_retention_hours: 24
+
 # Anything matching one of these marks a new item as high signal.
 thresholds:
   cvss: 9.0          # CVSS base score (NVD / GHSA)
@@ -35,8 +39,10 @@ collectors:
     url: https://api.first.org/data/v1/epss
     refresh_hours: 24
   threatfox:
-    url: https://threatfox-api.abuse.ch/api/v1/
-    days: 1          # ABUSECH_KEY from .env; skipped quietly if missing
+    # Authenticated export (regenerated every 5 min). {key} is replaced with
+    # ABUSECH_KEY from .env; skipped quietly if missing. The key is redacted from logs.
+    url: https://threatfox-api.abuse.ch/v2/files/exports/{key}/recent.json
+    days: 1          # only IOCs first seen within this many days are stored
   attack:
     url: https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json
     refresh_days: 7

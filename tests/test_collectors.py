@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from threatwatch.collectors import attack, epss, ghsa, kev, nvd, rss, threatfox
+from threatwatch.collectors import attack, epss, ghsa, kev, nvd, rss
 from threatwatch.db import get_meta, loads
 
 from conftest import FIX, fixture_json, fixture_text
@@ -132,29 +132,7 @@ def test_epss_scores_every_known_cve(conn):
     assert epss.collect(conn, {"collectors": {"epss": {"url": "https://epss.example/v1"}}}, sess, {})["requested"] == 0
 
 
-# ---------- ThreatFox ----------
-
-def test_threatfox_skips_quietly_without_key(conn):
-    sess = FakeSession({})
-    assert threatfox.collect(conn, {}, sess, {}) == {"skipped": "no ABUSECH_KEY"}
-    assert sess.calls == []
-
-
-def test_threatfox_ingest_with_key(conn):
-    sess = FakeSession({"threatfox.example": fixture_text("threatfox.json")})
-    out = threatfox.collect(conn, {"collectors": {"threatfox": {"url": "https://threatfox.example/api"}}},
-                            sess, {"ABUSECH_KEY": "secret"})
-    assert out == {"new": 2}
-    method, _, kw = sess.calls[0]
-    assert method == "POST" and kw["headers"]["Auth-Key"] == "secret"
-    assert json.loads(kw["data"]) == {"query": "get_iocs", "days": 1}
-    row = conn.execute("SELECT * FROM iocs WHERE id='threatfox:1500002'").fetchone()
-    assert row["ioc"] == "hxxp://evil.invalid/payload.exe" and row["malware"] == "Lumma Stealer"
-
-
-def test_threatfox_error_status_raises(conn):
-    with pytest.raises(RuntimeError):
-        threatfox.ingest(conn, {"query_status": "unknown_auth_key"})
+# ThreatFox: see tests/test_threatfox.py
 
 
 # ---------- ATT&CK ----------
