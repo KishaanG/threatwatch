@@ -37,7 +37,8 @@ def _index(conn):
                 groups.setdefault(n, (r["stix_id"], r["name"], r["attack_id"]))
     for r in conn.execute("SELECT stix_id, attack_id, name, aliases, type FROM attack_software"):
         for n in {r["name"], *loads(r["aliases"], [])}:
-            if n and len(n) >= 5 and n.lower() not in _STOP:
+            # all-lowercase names are OS utilities (route, netsh, ...) that read as ordinary words
+            if n and len(n) >= 5 and n.lower() not in _STOP and n != n.lower():
                 soft.setdefault(n, (r["stix_id"], r["name"], r["attack_id"], r["type"]))
     _INDEX.clear()
     _INDEX.update(stamp=stamp, groups=groups, soft=soft, group_re=name_regex(groups), soft_re=name_regex(soft))

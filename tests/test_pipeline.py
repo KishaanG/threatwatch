@@ -121,6 +121,14 @@ def test_actor_lookup(conn):
     assert any(f.get("software") == "X-Agent" and f["used_by"] == ["APT28 (G0007)"] for f in found)
 
 
+def test_lowercase_utility_software_not_detected(conn):
+    bundle = fixture_json("attack.json")
+    bundle["objects"].append({"type": "tool", "id": "tool--9", "name": "route",
+                              "external_references": [{"source_name": "mitre-attack", "external_id": "S0103"}]})
+    attack.ingest(conn, bundle)
+    assert actors.detect(conn, "attackers can route requests to the admin panel") == []
+
+
 def test_repo_add_preserves_config_comments(tmp_path):
     cfgfile = tmp_path / "config.yaml"
     cfgfile.write_text("# top comment\nthresholds:\n  cvss: 9.0\n\nrepos:\n  - path: /a\n    note: one\n\n# tail\n")
