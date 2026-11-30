@@ -5,14 +5,24 @@
 # line printed is {"wakeAgent": false}.
 #   --digest [--dry-run]  daily digest of significant items that match no repo
 #                         (stored data; add --collect to collect first) -> data/digest.json
+#   --autopatch [--plan]  open one PR for the next vulnerable non-dev dependency
+#                         (plain-text result, or {"wakeAgent":false} when there is nothing to do)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 cd "$ROOT" || exit 1
 mkdir -p data
 export PATH="$HOME/.local/bin:$PATH"
 
-# One run at a time.
-exec 9>"data/.run.lock"
+MODULE=threatwatch.run
+LOCK=data/.run.lock
+if [ "${1:-}" = "--autopatch" ]; then
+  shift
+  MODULE=threatwatch.autopatch
+  LOCK=data/.autopatch.lock  # its own lock: a long patch run never blocks a scan
+fi
+
+# One run of each kind at a time.
+exec 9>"$LOCK"
 if ! flock -n 9; then
   echo '{"error":"another threatwatch run is in progress"}' >&2
   echo '{"wakeAgent":false}'
@@ -28,10 +38,10 @@ fi
 # Remove leftovers older than cache_retention_hours from data/tmp/ (never fatal).
 .venv/bin/python -m threatwatch.cache || true
 
-.venv/bin/python -m threatwatch.run "$@"
+.venv/bin/python -m "$MODULE" "$@"
 rc=$?
 if [ $rc -ne 0 ]; then
-  echo "{\"error\":\"threatwatch.run exited $rc; see data/threatwatch.log\"}" >&2
+  echo "{\"error\":\"$MODULE exited $rc; see data/threatwatch.log\"}" >&2
   echo '{"wakeAgent":false}'
 fi
 exit $rc

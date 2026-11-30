@@ -64,6 +64,16 @@ CREATE TABLE IF NOT EXISTS reported (item_id TEXT PRIMARY KEY, reported_at TEXT)
 
 -- Items already included in a daily digest (vuln ids and news:<id>), so none repeats.
 CREATE TABLE IF NOT EXISTS digested (item_id TEXT PRIMARY KEY, digested_at TEXT);
+
+-- Auto-patch attempts, one per (package version, manifest, target), so none is repeated.
+-- status: running | pr_open | merged | closed | failed | rejected | already_fixed
+CREATE TABLE IF NOT EXISTS patches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo TEXT NOT NULL, ecosystem TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL,
+  lockfile TEXT NOT NULL, target TEXT NOT NULL, vuln_ids TEXT, branch TEXT,
+  status TEXT NOT NULL, detail TEXT, pr_url TEXT, checks TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (repo, ecosystem, package, version, lockfile, target));
 """
 
 

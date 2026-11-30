@@ -15,6 +15,7 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 
+from . import autopatch
 from . import config as C
 from .actors import detect
 from .collectors import ORDER, epss
@@ -577,6 +578,7 @@ def main(argv=None) -> int:
         return 0
     try:
         items, remaining = high_signal(conn, cfg, matched_only=True)
+        autopatch.annotate(items, cfg)  # results gain "autopatch": "eligible" / "skipped (dev-only)"
     except Exception as exc:  # noqa: BLE001
         log.exception("signal evaluation failed")
         items, remaining = [], 0

@@ -7,6 +7,9 @@
   tw actor <name>               ATT&CK group info, aliases, techniques, software
   tw recent [--days N] [--all]  recent items (high-signal only unless --all)
   tw digest [--dry-run]         daily digest of significant items matching no repo (JSON)
+  tw patches                    auto-patch attempts and their PRs
+  tw patch plan                 what the auto-patch stage would patch next (changes nothing)
+  tw patch retry <id>           let the auto-patch stage try attempt <id> again
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ from pathlib import Path
 
 import yaml
 
+from . import autopatch
 from . import config as C
 from .actors import actor_info
 from .db import connect, loads
@@ -237,6 +241,60 @@ def cmd_digest(conn, args):
     return 0
 
 
+# ---------- auto-patch ----------
+
+def cmd_patches(conn, args):
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, repo, ecosystem, package, version, target, lockfile, status, detail, pr_url, created_at, "
+        "updated_at FROM patches ORDER BY id DESC")]
+    if _print(rows, args.json):
+        return 0
+    if not rows:
+        print("no auto-patch attempts yet (tw patch plan shows what is next)")
+    for r in rows:
+        extra = r["pr_url"] or r["detail"] or ""
+        print(f"#{r['id']:<4} {r['status']:<13} {r['ecosystem']}/{r['package']} {r['version']} -> {r['target']}  "
+              f"({r['repo']}, {r['lockfile']})  {str(r['updated_at'])[:16]}  {extra}")
+    return 0
+
+
+def cmd_patch(conn, args):
+    if args.action == "plan":
+        out = autopatch.plan(conn, C.load_config())
+        if _print(out, args.json):
+            return 0
+        print(f"auto-patch {'enabled' if out['enabled'] else 'DISABLED'}; "
+              f"{out['open_prs']} open automatic PR(s), max {out['max_open_prs']}")
+        for c in out["candidates"]:
+            state = "attempted" if c["already_attempted"] else ("cannot patch: " + c["problem"]) \
+                if c.get("problem") else "next"
+            print(f"  {c['ecosystem']}/{c['package']} {c['version']} -> {c['target']}  ({c['repo']}, "
+                  f"{c['manifest']})  {', '.join(c['advisories'])}  [{state}]")
+        if not out["candidates"]:
+            print("  nothing to patch")
+        for reason, n in sorted(out["skipped"].items()):
+            print(f"  skipped: {n} finding(s), {reason}")
+        return 0
+    if args.action == "retry":
+        if not args.id or not args.id.isdigit():
+            print("usage: tw patch retry <id>", file=sys.stderr)
+            return 2
+        row = conn.execute("SELECT status, pr_url FROM patches WHERE id=?", (int(args.id),)).fetchone()
+        if not row:
+            print(f"no auto-patch attempt #{args.id}", file=sys.stderr)
+            return 1
+        if row["status"] in ("pr_open", "running"):
+            print(f"#{args.id} is {row['status']}{' (' + row['pr_url'] + ')' if row['pr_url'] else ''}; "
+                  f"nothing to retry", file=sys.stderr)
+            return 1
+        conn.execute("DELETE FROM patches WHERE id=?", (int(args.id),))
+        conn.commit()
+        print(f"#{args.id} cleared; the next auto-patch run will try it again")
+        return 0
+    print("usage: tw patch plan | tw patch retry <id>", file=sys.stderr)
+    return 2
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tw", description="Query threatwatch intel.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -264,11 +322,18 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true", help="do not mark items as digested")
     p.add_argument("--hours", type=float, help="override digest_hours")
     p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("patches", help="auto-patch attempts and their PRs")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("patch", help="tw patch plan | tw patch retry <id>")
+    p.add_argument("action", choices=["plan", "retry"])
+    p.add_argument("id", nargs="?")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     setup_logging(C.LOG_PATH)
     conn = connect(C.DB_PATH)
     return {"match": cmd_match, "repo": cmd_repo, "repos": cmd_repos, "actor": cmd_actor,
-            "recent": cmd_recent, "digest": cmd_digest}[args.cmd](conn, args)
+            "recent": cmd_recent, "digest": cmd_digest, "patches": cmd_patches,
+            "patch": cmd_patch}[args.cmd](conn, args)
 
 
 if __name__ == "__main__":

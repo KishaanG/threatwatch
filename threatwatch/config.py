@@ -26,6 +26,10 @@ DEFAULTS = {
     "digest_max": 15,
     "digest_keywords": ["zero-day", "0-day", "actively exploited", "exploited in the wild", "active exploitation",
                         "supply chain", "ransomware"],
+    # Auto-patch (threatwatch.sh --autopatch). Repos opt in with their own `autopatch` block.
+    "autopatch": {"enabled": False, "max_open_prs": 3, "max_minutes": 50, "claude_minutes": 15,
+                  "claude_max_turns": 30, "check_minutes": 30, "model": "opus",
+                  "docker_memory": "3g", "docker_cpus": "2"},
 }
 
 

@@ -6,7 +6,9 @@ attacks), names the threat actors involved, and maps each threat to your
 codebases with specific remediation.
 
 Collectors are plain Python with no LLM calls. Everything lands in SQLite at
-`data/intel.db`, deduplicated by each source's own ID.
+`data/intel.db`, deduplicated by each source's own ID. An auto-patch stage opens
+a pull request for each vulnerable non-dev dependency once the fix has been
+verified (see [Auto-patch](#auto-patch)).
 
 ## Setup
 
@@ -31,6 +33,8 @@ External tools:
 ./threatwatch.sh --no-collect --dry-run   # re-evaluate stored data, mark nothing as reported
 ./threatwatch.sh --digest             # daily digest of significant items that match no repo
 ./threatwatch.sh --digest --dry-run   # same, but mark nothing as digested
+./threatwatch.sh --autopatch          # open one verified PR for the next vulnerable non-dev dependency
+./threatwatch.sh --autopatch --plan   # what it would patch next (JSON); changes nothing
 ```
 
 Each run:
@@ -51,8 +55,10 @@ Each run:
    daily digest summarises. stdout carries only the JSON; logs go to stderr
    (the log records how many unmatched items were left for the digest).
 
-A lock (`data/.run.lock`) stops two runs from overlapping. Nothing schedules
-runs: no cron jobs are created.
+A lock (`data/.run.lock`) stops two runs from overlapping; auto-patch runs take
+their own lock (`data/.autopatch.lock`) so a long patch never blocks a scan.
+The repo itself creates no cron jobs: Hermes schedules the runs (3-hourly match
+run, 8am digest, hourly auto-patch).
 
 ### What counts as high signal
 
@@ -136,7 +142,56 @@ Match types: `osv-scanner` (exact installed version), `advisory-range` (GHSA
 range checked against your dependency versions), `infra (product name)` (KEV
 vendor/product or NVD CPE matched against Docker images, web servers and
 frameworks in a repo profile), `dependency (named in article)`. A `scope: dev`
-tag marks development-only npm/pip dependencies.
+tag marks development-only npm/pip dependencies. In repos with auto-patch on,
+osv-scanner and dependency results also carry `"autopatch": "eligible"` (a PR
+will follow from the auto-patch run) or `"autopatch": "skipped (<reason>)"`.
+
+## Auto-patch
+
+`threatwatch.sh --autopatch` (hourly, as a Hermes script-only job) takes the next
+open osv-scanner finding in a repo that has an `autopatch` block in
+`config.yaml` and turns it into a pull request. One candidate per run.
+
+Eligible: not dev-only, has a fixed version, and the manifest is an npm
+`package-lock.json` or a PyPI `requirements*.txt`. Findings for the same package
+version are grouped; the target is the highest fixed version, so one PR clears
+all of them. Highest severity goes first.
+
+Each run:
+1. Validates every field that will reach a prompt, command, branch name or PR
+   body (package name, versions, advisory IDs, manifest path, base branch, check
+   image). Advisory and feed text never leave the database.
+2. Fetches origin and creates a fresh worktree in `~/.cache/threatwatch/worktrees/`
+   (outside any checkout: osv-scanner honours `.gitignore` above the scanned path,
+   and this repo ignores `data/`) on `threatwatch/<ecosystem>-<package>-<version>`
+   from `origin/<base>`, not from the local checkout. osv-scanner must still
+   report the advisory there; otherwise the result is "no PR needed". If
+   osv-scanner did not scan the manifest at all, the run fails instead of
+   treating silence as clean (before and after the edit).
+3. Runs Claude Code (print mode, Opus) in the worktree with only those fields in
+   the prompt. Tools: Read/Edit/Glob/Grep, plus for npm
+   `npm install --package-lock-only --ignore-scripts` and `npm ls`. Denied: web,
+   curl/wget, git commit/push, gh, docker, npm run/ci/test, pip/python, `.env`,
+   `~/.hermes`, `~/.config/gh`, `~/.ssh`. User-level Claude settings are not loaded
+   (`--setting-sources project`, `--strict-mcp-config`). The sign-in token comes
+   from the environment or the `ANTHROPIC_TOKEN` line of `~/.hermes/.env`;
+   ThreatWatch's own keys are removed from its environment.
+4. Checks the result itself: only the manifest/lockfile changed, osv-scanner no
+   longer reports the advisories, and the check configured for that directory
+   passes in `docker run --rm --user <uid> --cap-drop ALL --security-opt
+   no-new-privileges` with only the worktree mounted at `/src` (no home
+   directory, git config, gh token or Claude login). No configured check = no PR.
+5. Commits, pushes only `refs/heads/threatwatch/...`, opens the PR with
+   `gh pr create`, removes the worktree. It never merges or deploys.
+
+stdout is a plain-text message for the Threat Watch room (PR opened, no PR and
+why, or no PR needed), or `{"wakeAgent":false}` when there is nothing to do. The
+`patches` table records every attempt; a candidate is never retried
+automatically (`tw patch retry <id>`). At most `autopatch.max_open_prs` (3)
+automatic PRs are open at once; open PRs are refreshed with `gh pr view` and
+marked merged/closed. A run that is killed mid-patch is reported on the next
+run. Budget per run: `max_minutes` 50 (Hermes stops cron scripts at 60),
+`claude_minutes` 15, `check_minutes` 30.
 
 ## tw CLI
 
@@ -149,6 +204,9 @@ tw repos                        list registered repos
 tw actor <name|alias|G-id>      ATT&CK group, aliases, techniques, software
 tw recent [--days N] [--all]    recent items (high-signal only unless --all)
 tw digest [--dry-run] [--hours N]  daily digest JSON (same as threatwatch.sh --digest)
+tw patches                      auto-patch attempts, status and PR links
+tw patch plan                   what auto-patch would patch next, and what it skips (changes nothing)
+tw patch retry <id>             clear attempt <id> so the next auto-patch run tries it again
 ```
 
 Add `--json` to any command for machine-readable output. `tw match` exits 1
@@ -163,7 +221,11 @@ when no repo is affected.
 - `feeds`: RSS/Atom feeds (name + url). Starts with CISA advisories,
   BleepingComputer, The Hacker News, Microsoft MSRC, Google Threat Intelligence,
   Unit 42 and Cisco Talos
-- `repos`: `path` plus a one-line `note` on how the repo is deployed
+- `repos`: `path` plus a one-line `note` on how the repo is deployed, and an
+  optional `autopatch` block (`base` branch, `checks` per manifest directory:
+  `image`, `workdir`, `run`)
+- `autopatch`: `enabled`, `max_open_prs`, `max_minutes`, `claude_minutes`,
+  `check_minutes`
 - `cache_retention_hours`: maximum age of leftover files in `data/tmp/` (default 24)
 - `collectors.threatfox`: `url` template containing `{key}`, `days` window (default 1)
 
@@ -228,7 +290,13 @@ followed.
 - Malware samples and PoC code are never downloaded. IOCs are inert text.
 - Only URLs from `config.yaml` are fetched. Response sizes are capped.
   Subprocesses (`gh`, `git`, `osv-scanner`) get argument lists, never a shell.
-- Secrets come only from `.env` (gitignored, along with `data/`).
+- Secrets come only from `.env` (gitignored, along with `data/`). Auto-patch also
+  reads the Claude Code sign-in token (`ANTHROPIC_TOKEN` in `~/.hermes/.env`) and
+  registers it for redaction.
+- Auto-patch: validated fields only reach Claude Code; it can change only the
+  manifest/lockfile; osv-scanner and the repo's checks (in a credential-free
+  container) must pass before a PR exists; it pushes only `threatwatch/`
+  branches and never merges or deploys.
 
 ## Tests
 
@@ -243,7 +311,7 @@ with injection and markup payloads. Tests never touch the network or `data/`.
 ## Layout
 
 ```
-threatwatch.sh            entrypoint (lock, venv, runs threatwatch.run)
+threatwatch.sh            entrypoint (lock, venv, runs threatwatch.run or, with --autopatch, threatwatch.autopatch)
 bin/tw                    CLI launcher (symlinked into ~/.local/bin)
 config.yaml               feeds, thresholds, keywords, repos
 threatwatch/
@@ -252,9 +320,11 @@ threatwatch/
   matcher.py              tw match logic and remediation text
   actors.py               ATT&CK lookup and actor detection
   run.py                  pipeline + high-signal evaluation + output
+  autopatch.py            auto-patch stage: candidates, validation, guarded edit, checks, PR
   cli.py                  tw
   cache.py                data/tmp/ retention sweep
   db.py, util.py, versions.py, config.py
 tests/                    pytest suite + fixtures
 data/                     intel.db, latest.json, digest.json, threatwatch.log, tmp/ (gitignored)
+~/.cache/threatwatch/worktrees/   auto-patch worktrees (removed after each run)
 ```
