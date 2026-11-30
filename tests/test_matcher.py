@@ -44,6 +44,21 @@ def test_rescan_resolves_fixed_findings(conn, cfg, osv_report):
     assert status == {"leftpad-pro": "open", "devtool": "resolved"}
 
 
+def test_scan_that_sees_no_packages_leaves_findings_open(conn, cfg, osv_report):
+    """osv-scanner exit 128 ("No package sources found") must not resolve every finding."""
+    import pytest
+    from threatwatch import run
+    _setup(conn, cfg, osv_report)
+    with pytest.raises(RuntimeError, match="found no packages"):
+        registry.refresh_repo(conn, "demo-repo", cfg["repos"][0]["path"], scanner=lambda p: {"results": []})
+    status = {r["package"]: r["status"] for r in conn.execute("SELECT package, status FROM findings")}
+    assert set(status.values()) == {"open"}
+    # In a pipeline run it is an isolated collector error, not a crash.
+    out = run.scan_repos(conn, cfg, scanner=lambda p: {"results": []})
+    assert "found no packages" in out["demo-repo"]["error"]
+    assert conn.execute("SELECT COUNT(*) FROM findings WHERE status='open'").fetchone()[0] == len(status)
+
+
 def test_profile(conn, cfg, osv_report):
     _setup(conn, cfg, osv_report)
     import json

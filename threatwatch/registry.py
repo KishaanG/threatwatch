@@ -372,6 +372,13 @@ def refresh_repo(conn, name: str, path: str, scanner=run_osv, force_profile: boo
     if not p.is_dir():
         raise FileNotFoundError(f"repo path missing: {path}")
     packages, findings = parse_osv(scanner(p))
+    if not packages:
+        # osv-scanner exits 128 ("No package sources found") when it can't see the manifests,
+        # e.g. hidden by a .gitignore. Storing that would mark every open finding resolved.
+        had = conn.execute("SELECT COUNT(*) FROM repo_packages WHERE repo=?", (name,)).fetchone()[0]
+        if had:
+            raise RuntimeError(f"osv-scanner found no packages in {name} (it had {had}); "
+                               f"findings left unchanged")
     new = store_scan(conn, name, packages, findings)
     head = git_head(p)
     row = conn.execute("SELECT head, profile FROM repos WHERE name=?", (name,)).fetchone()
