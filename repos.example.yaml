@@ -1,0 +1,20 @@
+# Copy to repos.yaml (gitignored) and list the codebases ThreatWatch should map threats to.
+# `tw repo add <path> --note "..."` appends entries for you; the `autopatch` block is added by hand.
+repos:
+  - path: ~/code/my-app
+    note: one line on how it is deployed (helps judge infra matches), e.g. Docker Compose on a VM behind a CDN
+    # Optional. Only repos with this block get automatic PRs from `threatwatch.sh --autopatch`.
+    autopatch:
+      base: main
+      # One check per manifest directory (longest matching directory wins). Each runs in a
+      # throwaway container with the patched worktree mounted at /src and no credentials.
+      # A manifest with no matching check gets no PR.
+      checks:
+        backend:
+          image: python:3.12-slim
+          workdir: backend
+          run: python -m venv /tmp/v && /tmp/v/bin/pip install -q -r requirements.txt && /tmp/v/bin/python -m pytest -q -p no:cacheprovider
+        frontend:
+          image: node:22-alpine
+          workdir: frontend
+          run: npm ci --no-audit --no-fund && npm test && npm run build

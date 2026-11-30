@@ -17,6 +17,7 @@ cd ~/threatwatch
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env        # optional: ABUSECH_KEY (ThreatFox), NVD_API_KEY (faster NVD paging)
+cp repos.example.yaml repos.yaml   # the codebases to watch (or: tw repo add <path> --note "...")
 ```
 
 External tools:
@@ -150,7 +151,7 @@ will follow from the auto-patch run) or `"autopatch": "skipped (<reason>)"`.
 
 `threatwatch.sh --autopatch` (hourly, as a Hermes script-only job) takes the next
 open osv-scanner finding in a repo that has an `autopatch` block in
-`config.yaml` and turns it into a pull request. One candidate per run.
+`repos.yaml` and turns it into a pull request. One candidate per run.
 
 Eligible: not dev-only, has a fixed version, and the manifest is an npm
 `package-lock.json` or a PyPI `requirements*.txt`. Findings for the same package
@@ -198,7 +199,7 @@ run. Budget per run: `max_minutes` 50 (Hermes stops cron scripts at 60),
 ```
 tw match <CVE|GHSA|package>     affected repos, lockfile path:line, your version, fixed version, remediation
                                 (package forms: undici, npm:undici, pypi:anyio@4.9.0, nginx for docker/web server)
-tw repo add <path> [--note ..]  register a repo (appended to config.yaml) and scan it now
+tw repo add <path> [--note ..]  register a repo (appended to repos.yaml) and scan it now
 tw repo <name>                  profile and open findings
 tw repos                        list registered repos
 tw actor <name|alias|G-id>      ATT&CK group, aliases, techniques, software
@@ -212,7 +213,9 @@ tw patch retry <id>             clear attempt <id> so the next auto-patch run tr
 Add `--json` to any command for machine-readable output. `tw match` exits 1
 when no repo is affected.
 
-## Configuration (`config.yaml`)
+## Configuration
+
+`config.yaml` (committed):
 
 - `thresholds`: cvss, epss, max_output, max_item_age_days
 - `keywords`: news keywords. Case-insensitive, and `-`/space are interchangeable
@@ -221,13 +224,19 @@ when no repo is affected.
 - `feeds`: RSS/Atom feeds (name + url). Starts with CISA advisories,
   BleepingComputer, The Hacker News, Microsoft MSRC, Google Threat Intelligence,
   Unit 42 and Cisco Talos
-- `repos`: `path` plus a one-line `note` on how the repo is deployed, and an
-  optional `autopatch` block (`base` branch, `checks` per manifest directory:
-  `image`, `workdir`, `run`)
 - `autopatch`: `enabled`, `max_open_prs`, `max_minutes`, `claude_minutes`,
   `check_minutes`
 - `cache_retention_hours`: maximum age of leftover files in `data/tmp/` (default 24)
 - `collectors.threatfox`: `url` template containing `{key}`, `days` window (default 1)
+
+`repos.yaml` (gitignored, so private paths, deploy notes and test commands never
+reach the repository; format and an example in `repos.example.yaml`;
+`THREATWATCH_REPOS` overrides the path):
+
+- `repos`: each entry is a `path` plus a one-line `note` on how the repo is
+  deployed, and an optional `autopatch` block (`base` branch, `checks` per
+  manifest directory: `image`, `workdir`, `run`). Entries still listed under
+  `repos:` in `config.yaml` (older layout) keep working.
 
 ## Sources
 
@@ -313,7 +322,8 @@ with injection and markup payloads. Tests never touch the network or `data/`.
 ```
 threatwatch.sh            entrypoint (lock, venv, runs threatwatch.run or, with --autopatch, threatwatch.autopatch)
 bin/tw                    CLI launcher (symlinked into ~/.local/bin)
-config.yaml               feeds, thresholds, keywords, repos
+config.yaml               feeds, thresholds, keywords, auto-patch settings
+repos.example.yaml        format for repos.yaml (registered codebases; gitignored)
 threatwatch/
   collectors/             kev, nvd, ghsa, epss, threatfox, attack, rss
   registry.py             repo profiles + osv-scanner findings

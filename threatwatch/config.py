@@ -1,4 +1,4 @@
-"""Paths, config.yaml and .env loading."""
+"""Paths, config.yaml / repos.yaml and .env loading."""
 from __future__ import annotations
 
 import os
@@ -9,6 +9,9 @@ from dotenv import dotenv_values
 
 ROOT = Path(os.environ.get("THREATWATCH_HOME", Path(__file__).resolve().parent.parent))
 CONFIG_PATH = Path(os.environ.get("THREATWATCH_CONFIG", ROOT / "config.yaml"))
+# Registered repos live in their own gitignored file so paths, deploy notes and test
+# commands for private codebases never land in the (public) repo.
+REPOS_PATH = Path(os.environ.get("THREATWATCH_REPOS", ROOT / "repos.yaml"))
 DATA_DIR = Path(os.environ.get("THREATWATCH_DATA", ROOT / "data"))
 DB_PATH = DATA_DIR / "intel.db"
 LOG_PATH = DATA_DIR / "threatwatch.log"
@@ -33,7 +36,9 @@ DEFAULTS = {
 }
 
 
-def load_config(path: Path | None = None) -> dict:
+def load_config(path: Path | None = None, repos_path: Path | None = None) -> dict:
+    """config.yaml over DEFAULTS, with `repos` from repos.yaml. Repos still listed in
+    config.yaml (older layout) are kept unless repos.yaml lists the same path."""
     path = Path(path or CONFIG_PATH)
     cfg = {}
     if path.exists():
@@ -45,6 +50,14 @@ def load_config(path: Path | None = None) -> dict:
             out[k].update(v)
         elif v is not None:
             out[k] = v
+    out["repos"] = list(out.get("repos") or [])
+    rpath = Path(repos_path or REPOS_PATH)
+    if rpath.exists():
+        listed = (yaml.safe_load(rpath.read_text()) or {}).get("repos") or []
+        key = lambda r: str(Path(str(r.get("path", ""))).expanduser().resolve())  # noqa: E731
+        seen = {key(r) for r in listed if isinstance(r, dict)}
+        out["repos"] = [r for r in listed if isinstance(r, dict)] + \
+                       [r for r in out["repos"] if isinstance(r, dict) and key(r) not in seen]
     return out
 
 

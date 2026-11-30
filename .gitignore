@@ -1,4 +1,5 @@
 .env
+repos.yaml
 data/
 .venv/
 __pycache__/

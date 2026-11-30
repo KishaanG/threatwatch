@@ -92,24 +92,5 @@ autopatch:
   claude_minutes: 15   # Claude Code edit step
   check_minutes: 30    # container checks step
 
-# Codebases to map threats to. `tw repo add <path>` appends here.
-repos:
-  - path: ~/code/racing-line-app
-    note: Docker Compose on an OCI VM; nginx frontend on 80/443 behind Cloudflare, FastAPI backend, Postgres, f1feed recorder
-    autopatch:
-      base: main
-      # Checks for the manifest's directory, run in a throwaway container with the patched
-      # worktree mounted at /src and no credentials. No matching check = no PR.
-      checks:
-        f1feed:
-          image: python:3.12-slim
-          workdir: .
-          run: python -m venv /tmp/v && /tmp/v/bin/pip install -q -r f1feed/requirements.txt pytest && /tmp/v/bin/python -m pytest -q -p no:cacheprovider f1feed/tests
-        backend:
-          image: python:3.12-slim
-          workdir: backend
-          run: python -m venv /tmp/v && /tmp/v/bin/pip install -q -r requirements.txt -r requirements-dev.txt && /tmp/v/bin/python -m pytest -q -p no:cacheprovider
-        frontend:
-          image: node:22-alpine
-          workdir: frontend
-          run: npm ci --no-audit --no-fund && npm test -- --maxWorkers=2 && npm run build
+# Codebases to map threats to are listed in repos.yaml (gitignored; format in
+# repos.example.yaml). `tw repo add <path>` appends there.

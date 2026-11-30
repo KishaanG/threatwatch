@@ -1,7 +1,7 @@
 """tw: query the threatwatch database.
 
   tw match <CVE|GHSA|package>   affected repos, lockfile:line, current and fixed version
-  tw repo add <path> [--note]   register a repo (written to config.yaml) and scan it
+  tw repo add <path> [--note]   register a repo (written to repos.yaml) and scan it
   tw repo <name>                profile and open findings
   tw repos                      list registered repos
   tw actor <name>               ATT&CK group info, aliases, techniques, software
@@ -67,9 +67,11 @@ def cmd_match(conn, args):
 # ---------- repo ----------
 
 def add_repo_to_config(path: str, note: str, config_path: Path = None) -> bool:
-    """Append a repo entry to config.yaml, preserving comments. False if already present."""
-    config_path = Path(config_path or C.CONFIG_PATH)
-    text = config_path.read_text() if config_path.exists() else ""
+    """Append a repo entry to repos.yaml (gitignored), preserving comments. False if
+    already present."""
+    config_path = Path(config_path or C.REPOS_PATH)
+    text = config_path.read_text() if config_path.exists() else (
+        "# Registered codebases (gitignored). Format: see repos.example.yaml.\n")
     cfg = yaml.safe_load(text) or {}
     want = str(Path(path).expanduser().resolve())
     for r in cfg.get("repos") or []:

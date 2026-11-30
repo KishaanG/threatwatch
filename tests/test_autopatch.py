@@ -396,15 +396,32 @@ def test_alert_results_say_whether_a_pr_will_follow(repo, acfg):
     assert "autopatch" not in off[0]["match"]["results"][0]
 
 
-def test_shipped_config_has_a_valid_check_for_each_app_directory():
-    cfg = C.load_config(ROOT / "config.yaml")
+def test_shipped_example_has_a_valid_check_for_each_app_directory(tmp_path):
+    cfg = C.load_config(ROOT / "config.yaml", repos_path=ROOT / "repos.example.yaml")
+    assert cfg["autopatch"]["enabled"] is True
     settings = A.repo_settings(cfg)
-    assert "racing-line-app" in settings
-    checks = settings["racing-line-app"]["checks"]
-    for d, lockfile, eco in (("f1feed", "f1feed/requirements.txt", "PyPI"),
-                             ("backend", "backend/requirements.txt", "PyPI"),
+    assert list(settings) == ["my-app"]
+    checks = settings["my-app"]["checks"]
+    for d, lockfile, eco in (("backend", "backend/requirements.txt", "PyPI"),
                              ("frontend", "frontend/package-lock.json", "npm")):
         key, check = A.find_check(checks, d)
         assert key == d
-        A.validate(A.Candidate("racing-line-app", "/r", eco, "pkg", "1.0.0", lockfile, "1.0.1",
+        A.validate(A.Candidate("my-app", "/r", eco, "pkg", "1.0.0", lockfile, "1.0.1",
                                [{"id": "GHSA-aaaa-bbbb-cccc", "severity": "7.5"}], "main", key, check))
+
+
+def test_committed_config_lists_no_repos():
+    """Registered repos (paths, deploy notes, test commands) belong in gitignored repos.yaml."""
+    import yaml
+    assert not (yaml.safe_load((ROOT / "config.yaml").read_text()) or {}).get("repos")
+    assert "repos.yaml" in (ROOT / ".gitignore").read_text().split()
+
+
+def test_repos_yaml_is_merged_with_older_config_entries(tmp_path):
+    cfgfile, repofile = tmp_path / "config.yaml", tmp_path / "repos.yaml"
+    cfgfile.write_text("repos:\n  - path: /old/app\n    note: legacy\n  - path: /both\n    note: from config\n")
+    repofile.write_text("repos:\n  - path: /both\n    note: from repos.yaml\n  - path: /new/app\n")
+    repos = C.load_config(cfgfile, repos_path=repofile)["repos"]
+    assert [(r["path"], r.get("note")) for r in repos] == [
+        ("/both", "from repos.yaml"), ("/new/app", None), ("/old/app", "legacy")]
+    assert C.load_config(cfgfile, repos_path=tmp_path / "missing.yaml")["repos"][0]["path"] == "/old/app"
